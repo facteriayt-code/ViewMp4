@@ -826,7 +826,7 @@ Recommend exactly ONE great movie they would love. Provide response in format:
   });
 
   // --- Automated Dynamic Top 10 Endpoints for Netflix & Prime Video India ---
-  const TWENTY_FOUR_HOURS = 4 * 60 * 60 * 1000; // Refreshes automatically every 4 hours
+  const TWENTY_FOUR_HOURS = 2 * 60 * 60 * 1000; // Refreshes automatically every 2 hours
   interface Top10CacheEntry {
     lastUpdated: number;
     nextRefreshAt: number;
@@ -861,18 +861,32 @@ Recommend exactly ONE great movie they would love. Provide response in format:
     { rank: 10, title: "The Dark Heaven", isTv: false, poster: "https://image.tmdb.org/t/p/w780/xFr0Q7j2JmOwBJnvImIgTAWBk4U.jpg", backdrop: "https://image.tmdb.org/t/p/w1280/xFr0Q7j2JmOwBJnvImIgTAWBk4U.jpg" }
   ];
 
-  async function enrichTop10Item(title: string, rank: number, platform: string, isTvHint?: boolean, posterOverride?: string, weeksInTop10?: number, backdropOverride?: string) {
+  async function enrichTop10Item(title: string, rank: number, platform: string, isTvHint?: boolean, posterOverride?: string, weeksInTop10?: number, backdropOverride?: string, tmdbIdHint?: number | string | null) {
     const clean = title.replace(/&amp;/g, "&").replace(/<[^>]+>/g, "").trim();
     const searchType = isTvHint ? "tv" : "multi";
     try {
-      const url = `${TMDB_BASE_URL}/search/${searchType}?api_key=${TMDB_API_KEY}&query=${encodeURIComponent(clean)}`;
-      const res = await fetch(url);
-      const data: any = await res.json();
-      let hit = data.results?.[0];
-      if (!hit && searchType === "tv") {
-        const res2 = await fetch(`${TMDB_BASE_URL}/search/multi?api_key=${TMDB_API_KEY}&query=${encodeURIComponent(clean)}`);
-        const data2: any = await res2.json();
-        hit = data2.results?.[0];
+      let hit: any = null;
+      const numericTmdbId = tmdbIdHint ? parseInt(String(tmdbIdHint), 10) : NaN;
+      if (!Number.isNaN(numericTmdbId) && numericTmdbId > 0) {
+        const directType = isTvHint ? "tv" : "movie";
+        const directRes = await fetch(`${TMDB_BASE_URL}/${directType}/${numericTmdbId}?api_key=${TMDB_API_KEY}`);
+        if (directRes.ok) {
+          const directData: any = await directRes.json();
+          if (directData && directData.id) {
+            hit = { ...directData, media_type: directType };
+          }
+        }
+      }
+      if (!hit) {
+        const url = `${TMDB_BASE_URL}/search/${searchType}?api_key=${TMDB_API_KEY}&query=${encodeURIComponent(clean)}`;
+        const res = await fetch(url);
+        const data: any = await res.json();
+        hit = data.results?.[0];
+        if (!hit && searchType === "tv") {
+          const res2 = await fetch(`${TMDB_BASE_URL}/search/multi?api_key=${TMDB_API_KEY}&query=${encodeURIComponent(clean)}`);
+          const data2: any = await res2.json();
+          hit = data2.results?.[0];
+        }
       }
       if (hit) {
         const isTv = hit.media_type === "tv" || Boolean(isTvHint);
@@ -894,6 +908,7 @@ Recommend exactly ONE great movie they would love. Provide response in format:
           userRating: hit.vote_average ? Math.round(hit.vote_average * 10) / 10 : 8.0,
           criticScore: hit.vote_average ? Math.round(hit.vote_average * 10) : 80,
           tmdbId: hit.id,
+          watchmodeId: hit.id,
           isTv,
           weeksInTop10: weeksInTop10 || undefined,
           videoUrl: "https://commondatastorage.googleapis.com/gtv-videos-bucket/sample/BigBuckBunny.mp4"
@@ -929,7 +944,8 @@ Recommend exactly ONE great movie they would love. Provide response in format:
       const resp = await fetch("https://www.netflix.com/tudum/top10/india", {
         headers: {
           "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/122.0.0.0 Safari/537.36",
-          "Accept": "text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8"
+          "Accept": "text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8",
+          "Cache-Control": "no-cache"
         }
       });
       if (resp.ok) {
@@ -966,7 +982,118 @@ Recommend exactly ONE great movie they would love. Provide response in format:
   }
 
   async function scrapePrimeTop10(): Promise<any[]> {
-    console.log("[Top10] Generating verified Amazon Prime Video India Top 10 from FlixPatrol/TMDb...");
+    // 1. Live Amazon Prime Video India Trending via JustWatch GraphQL API (prv = Prime Video India)
+    try {
+      console.log("[Top10] Fetching live Amazon Prime Video India Top 10 via JustWatch India...");
+      const jwQuery = {
+        operationName: "GetPopularTitles",
+        variables: {
+          country: "IN",
+          first: 15,
+          language: "en",
+          popularTitlesFilter: { packages: ["prv"] },
+          sortBy: "TRENDING",
+          sortRandomSeed: 0
+        },
+        query: `query GetPopularTitles($country: Country!, $first: Int!, $language: Language!, $popularTitlesFilter: TitleFilter, $sortBy: PopularTitlesSorting!) {
+          popularTitles(country: $country, first: $first, filter: $popularTitlesFilter, sortBy: $sortBy) {
+            edges {
+              node {
+                objectType
+                content(country: $country, language: $language) {
+                  title
+                  originalReleaseYear
+                  externalIds { imdbId tmdbId }
+                }
+              }
+            }
+          }
+        }`
+      };
+
+      const jwRes = await fetch("https://apis.justwatch.com/graphql", {
+        method: "POST",
+        headers: {
+          "Content-Type": "application/json",
+          "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/122.0.0.0 Safari/537.36"
+        },
+        body: JSON.stringify(jwQuery)
+      });
+
+      if (jwRes.ok) {
+        const jwData: any = await jwRes.json();
+        const edges = jwData?.data?.popularTitles?.edges || [];
+        const liveItems = edges
+          .map((e: any) => ({
+            title: e?.node?.content?.title,
+            isTv: e?.node?.objectType === "SHOW",
+            tmdbId: e?.node?.content?.externalIds?.tmdbId || null
+          }))
+          .filter((item: any) => Boolean(item.title));
+
+        if (liveItems.length >= 8) {
+          console.log(`[Top10] Successfully fetched ${liveItems.length} live Prime Video India trending titles`);
+          return Promise.all(
+            liveItems.slice(0, 10).map((item: any, idx: number) =>
+              enrichTop10Item(item.title, idx + 1, "prime", item.isTv, undefined, undefined, undefined, item.tmdbId)
+            )
+          );
+        }
+      }
+    } catch (err) {
+      console.warn("[Top10] JustWatch Prime Video live fetch failed, trying TMDb fallback:", err);
+    }
+
+    // 2. Secondary Live Fallback: TMDb Prime Video India (provider 119)
+    try {
+      const [movieRes, tvRes] = await Promise.allSettled([
+        fetch(`${TMDB_BASE_URL}/discover/movie?api_key=${TMDB_API_KEY}&with_watch_providers=119&watch_region=IN&sort_by=popularity.desc&primary_release_date.gte=2023-01-01&page=1`).then(r => r.json()),
+        fetch(`${TMDB_BASE_URL}/discover/tv?api_key=${TMDB_API_KEY}&with_watch_providers=119&watch_region=IN&sort_by=popularity.desc&first_air_date.gte=2023-01-01&page=1`).then(r => r.json())
+      ]);
+      const combined: any[] = [];
+      if (movieRes.status === "fulfilled" && Array.isArray((movieRes.value as any)?.results)) {
+        for (const m of (movieRes.value as any).results) {
+          if (m?.poster_path && m?.title) combined.push({ ...m, media_type: "movie" });
+        }
+      }
+      if (tvRes.status === "fulfilled" && Array.isArray((tvRes.value as any)?.results)) {
+        for (const t of (tvRes.value as any).results) {
+          if (t?.poster_path && t?.name) combined.push({ ...t, media_type: "tv" });
+        }
+      }
+      combined.sort((a, b) => (b.popularity || 0) - (a.popularity || 0));
+      if (combined.length >= 8) {
+        return combined.slice(0, 10).map((hit, idx) => {
+          const rank = idx + 1;
+          const isTv = hit.media_type === "tv";
+          const poster = `${TMDB_IMG_POSTER}${hit.poster_path}`;
+          const backdrop = hit.backdrop_path ? `${TMDB_IMG_BACKDROP}${hit.backdrop_path}` : poster;
+          return {
+            id: `prime-top10-${rank}-${hit.id}`,
+            rank,
+            title: hit.title || hit.name,
+            description: hit.overview || `Rank #${rank} trending on Prime Video India today.`,
+            thumbnail: poster,
+            poster,
+            backdrop,
+            genre: isTv ? "TV Series" : "Feature Film",
+            year: parseInt((hit.release_date || hit.first_air_date || "2026").slice(0, 4), 10) || 2026,
+            rating: hit.adult ? "18+" : "PG-13",
+            views: 3500000 - rank * 150000,
+            userRating: hit.vote_average ? Math.round(hit.vote_average * 10) / 10 : 8.0,
+            criticScore: hit.vote_average ? Math.round(hit.vote_average * 10) : 80,
+            tmdbId: hit.id,
+            watchmodeId: hit.id,
+            isTv,
+            videoUrl: "https://commondatastorage.googleapis.com/gtv-videos-bucket/sample/BigBuckBunny.mp4"
+          };
+        });
+      }
+    } catch (err) {
+      console.warn("[Top10] TMDb Prime fallback error:", err);
+    }
+
+    console.log("[Top10] Using verified Prime Video India fallback snapshot...");
     return Promise.all(DEFAULT_PRIME_TITLES.map(p => enrichTop10Item(p.title, p.rank, "prime", (p as any).isTv, p.poster, undefined, p.backdrop)));
   }
 
@@ -976,7 +1103,7 @@ Recommend exactly ONE great movie they would love. Provide response in format:
     if (cached && !forceRefresh && (now - cached.lastUpdated < TWENTY_FOUR_HOURS)) {
       return cached;
     }
-    const sourceUrl = platform === 'netflix' ? 'https://www.netflix.com/tudum/top10/india' : 'https://flixpatrol.com/top10/amazon-prime/india/2026-10-06/';
+    const sourceUrl = platform === 'netflix' ? 'https://www.netflix.com/tudum/top10/india' : 'https://flixpatrol.com/top10/amazon-prime/india/';
     const movies = platform === 'netflix' ? await scrapeNetflixTop10() : await scrapePrimeTop10();
     const entry: Top10CacheEntry = {
       lastUpdated: now,
@@ -985,12 +1112,16 @@ Recommend exactly ONE great movie they would love. Provide response in format:
       movies
     };
     top10ServerCache[platform] = entry;
-    console.log(`[Top10] Successfully updated ${platform} chart (${movies.length} items). Next refresh in 24 hours.`);
+    console.log(`[Top10] Successfully updated ${platform} chart (${movies.length} items).`);
     return entry;
   }
 
   apiRouter.get("/top10/:platform", async (req: express.Request, res: express.Response) => {
-    res.set("Cache-Control", "public, max-age=1800, stale-while-revalidate=86400");
+    // Always prevent stale CDN/browser caching so real site visitors and manual Sync get live charts immediately
+    res.set("Cache-Control", "no-store, no-cache, must-revalidate, proxy-revalidate");
+    res.set("Pragma", "no-cache");
+    res.set("Expires", "0");
+    res.set("Access-Control-Allow-Origin", "*");
     const platform = String(req.params.platform || '').toLowerCase();
     if (platform !== 'netflix' && platform !== 'prime') {
       return res.status(400).json({ success: false, error: "Supported platforms are 'netflix' or 'prime'" });
@@ -1010,6 +1141,76 @@ Recommend exactly ONE great movie they would love. Provide response in format:
     } catch (err: any) {
       console.error(`Error in /top10/${platform}:`, err);
       res.status(500).json({ success: false, error: err.message || "Failed to load Top 10" });
+    }
+  });
+
+  // Live Indian Blockbusters, Big-Scale Epics & Acclaimed Cinema Endpoint (TMDb Origin Country: IN)
+  const INDIAN_GENRE_MAP: Record<number, string> = {
+    28: "Action", 12: "Adventure", 16: "Animation", 35: "Comedy", 80: "Crime",
+    99: "Documentary", 18: "Drama", 10751: "Family", 14: "Fantasy", 36: "History",
+    27: "Horror", 10402: "Music", 9648: "Mystery", 10749: "Romance", 878: "Sci-Fi",
+    53: "Thriller", 10752: "War"
+  };
+
+  apiRouter.get("/indian-movies", async (_req: express.Request, res: express.Response) => {
+    res.set("Cache-Control", "public, max-age=3600, stale-while-revalidate=86400");
+    const cacheKey = "tmdb_indian_blockbusters_v1";
+    const cached = getApiCache(cacheKey);
+    if (cached) {
+      return res.json(cached);
+    }
+
+    try {
+      const urls = [
+        `${TMDB_BASE_URL}/discover/movie?api_key=${TMDB_API_KEY}&with_origin_country=IN&sort_by=revenue.desc&vote_count.gte=100&include_adult=false&page=1`,
+        `${TMDB_BASE_URL}/discover/movie?api_key=${TMDB_API_KEY}&with_origin_country=IN&sort_by=popularity.desc&vote_count.gte=40&include_adult=false&page=1`,
+        `${TMDB_BASE_URL}/discover/movie?api_key=${TMDB_API_KEY}&with_origin_country=IN&sort_by=vote_average.desc&vote_count.gte=250&include_adult=false&page=1`
+      ];
+
+      const responses = await Promise.allSettled(urls.map(u => fetch(u).then(r => r.json())));
+      const seen = new Set<number>();
+      const movies: any[] = [];
+
+      for (const r of responses) {
+        if (r.status !== "fulfilled" || !Array.isArray((r.value as any)?.results)) continue;
+        for (const m of (r.value as any).results) {
+          if (!m || !m.id || !m.title || !m.poster_path || seen.has(m.id)) continue;
+          seen.add(m.id);
+          const genreNames = (Array.isArray(m.genre_ids) ? m.genre_ids : [])
+            .slice(0, 2)
+            .map((gid: number) => INDIAN_GENRE_MAP[gid])
+            .filter(Boolean);
+          const releaseYear = parseInt(String(m.release_date || "2024").slice(0, 4), 10) || 2024;
+          const poster = `${TMDB_IMG_POSTER}${m.poster_path}`;
+          const backdrop = m.backdrop_path ? `${TMDB_IMG_BACKDROP}${m.backdrop_path}` : poster;
+          movies.push({
+            id: `tmdb_${m.id}`,
+            title: m.title,
+            description: m.overview || `Acclaimed Indian cinema blockbuster (${releaseYear}).`,
+            thumbnail: poster,
+            poster,
+            backdrop,
+            videoUrl: "https://commondatastorage.googleapis.com/gtv-videos-bucket/sample/BigBuckBunny.mp4",
+            genre: genreNames.join(" / ") || "Indian Blockbuster",
+            year: releaseYear,
+            rating: m.adult ? "18+" : "PG-13",
+            views: Math.floor(2800000 + (m.popularity || 15) * 14000 + (m.vote_count || 100) * 300),
+            userRating: m.vote_average ? Math.round(m.vote_average * 10) / 10 : 7.6,
+            criticScore: m.vote_average ? Math.round(m.vote_average * 10) : 76,
+            tmdbId: m.id,
+            watchmodeId: m.id,
+            isTv: false,
+            isUserUploaded: false
+          });
+        }
+      }
+
+      const payload = { success: true, count: movies.length, movies: movies.slice(0, 40) };
+      setApiCache(cacheKey, payload, 6 * 3600);
+      res.json(payload);
+    } catch (err: any) {
+      console.error("Error in /api/indian-movies:", err);
+      res.status(500).json({ success: false, error: err.message || "Failed to fetch Indian movies" });
     }
   });
 

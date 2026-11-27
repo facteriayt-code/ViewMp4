@@ -9,7 +9,7 @@ export interface Top10PlatformData {
   movies: Movie[];
 }
 
-const CACHE_VERSION = 'v9_tudum_live_verified';
+const CACHE_VERSION = 'v10_live_sync_enabled';
 const STORAGE_KEYS = {
   netflix: `geministream_top10_netflix_${CACHE_VERSION}`,
   prime: `geministream_top10_prime_${CACHE_VERSION}`
@@ -34,12 +34,19 @@ if (typeof window !== 'undefined') {
       'geministream_top10_netflix_v7_bingr_perfect_posters',
       'geministream_top10_prime_v7_bingr_perfect_posters',
       'geministream_top10_netflix_v8_dynamic_live_charts',
-      'geministream_top10_prime_v8_dynamic_live_charts'
+      'geministream_top10_prime_v8_dynamic_live_charts',
+      'geministream_top10_netflix_v9_tudum_live_verified',
+      'geministream_top10_prime_v9_tudum_live_verified'
     ].forEach(k => localStorage.removeItem(k));
   } catch {}
 }
 
-const CACHE_TTL_MS = 3 * 60 * 60 * 1000; // 3 hours cache TTL for fresh live charts
+const CACHE_TTL_MS = 60 * 60 * 1000; // 1 hour fresh window
+const BACKGROUND_REVALIDATE_MS = 5 * 60 * 1000; // Revalidate in background after 5 minutes
+const TMDB_CLIENT_KEY = (import.meta as any).env?.VITE_TMDB_API_KEY || '4851d8a03fc01a4f1f27857cd0a20793';
+const TMDB_BASE_URL = 'https://api.themoviedb.org/3';
+const TMDB_IMG_POSTER = 'https://image.tmdb.org/t/p/w780';
+const TMDB_IMG_BACKDROP = 'https://image.tmdb.org/t/p/w1280';
 
 // Verified Netflix Tudum India Top 10 fallback snapshot (https://www.netflix.com/tudum/top10/india)
 export const NETFLIX_TUDUM_SNAPSHOT: Movie[] = [
@@ -428,54 +435,158 @@ function saveStoredTop10(platform: 'netflix' | 'prime', data: Top10PlatformData)
 }
 
 /**
- * Fetches Top 10 for a platform with 3-hour automatic refresh cache
+ * Direct browser-side TMDb India streaming Top 10 fetcher (works on static sites like Vercel where /api/* backend isn't running)
+ */
+async function fetchDirectBrowserTop10(platform: 'netflix' | 'prime'): Promise<Movie[]> {
+  const providerId = platform === 'netflix' ? 8 : 119;
+  const minDate = `${new Date().getFullYear() - 2}-01-01`;
+  const [movieRes, tvRes] = await Promise.allSettled([
+    fetch(`${TMDB_BASE_URL}/discover/movie?api_key=${TMDB_CLIENT_KEY}&with_watch_providers=${providerId}&watch_region=IN&sort_by=popularity.desc&primary_release_date.gte=${minDate}&page=1`).then(r => r.json()),
+    fetch(`${TMDB_BASE_URL}/discover/tv?api_key=${TMDB_CLIENT_KEY}&with_watch_providers=${providerId}&watch_region=IN&sort_by=popularity.desc&first_air_date.gte=${minDate}&page=1`).then(r => r.json())
+  ]);
+
+  const candidates: any[] = [];
+  if (movieRes.status === 'fulfilled' && Array.isArray((movieRes.value as any)?.results)) {
+    for (const m of (movieRes.value as any).results) {
+      if (m && m.poster_path && m.title) candidates.push({ ...m, media_type: 'movie' });
+    }
+  }
+  if (tvRes.status === 'fulfilled' && Array.isArray((tvRes.value as any)?.results)) {
+    for (const t of (tvRes.value as any).results) {
+      if (t && t.poster_path && t.name) candidates.push({ ...t, media_type: 'tv' });
+    }
+  }
+
+  candidates.sort((a, b) => (b.popularity || 0) - (a.popularity || 0));
+
+  const seen = new Set<number>();
+  const top: Movie[] = [];
+  for (const hit of candidates) {
+    if (seen.has(hit.id)) continue;
+    seen.add(hit.id);
+    const rank = top.length + 1;
+    const isTv = hit.media_type === 'tv';
+    const poster = `${TMDB_IMG_POSTER}${hit.poster_path}`;
+    const backdrop = hit.backdrop_path ? `${TMDB_IMG_BACKDROP}${hit.backdrop_path}` : poster;
+    const year = parseInt((hit.release_date || hit.first_air_date || '2026').slice(0, 4), 10) || 2026;
+    top.push({
+      id: `${platform}-top10-${rank}-${hit.id}`,
+      rank,
+      title: hit.title || hit.name,
+      description: hit.overview || `Rank #${rank} trending on ${platform === 'netflix' ? 'Netflix' : 'Prime Video'} India today.`,
+      thumbnail: poster,
+      poster,
+      backdrop,
+      genre: isTv ? 'TV Series' : 'Feature Film',
+      year,
+      rating: hit.adult ? '18+' : 'PG-13',
+      views: Math.floor(3800000 - rank * 160000),
+      userRating: hit.vote_average ? Math.round(hit.vote_average * 10) / 10 : 7.8,
+      criticScore: hit.vote_average ? Math.round(hit.vote_average * 10) : 78,
+      tmdbId: hit.id,
+      watchmodeId: hit.id,
+      isTv,
+      videoUrl: 'https://commondatastorage.googleapis.com/gtv-videos-bucket/sample/BigBuckBunny.mp4'
+    });
+    if (top.length >= 10) break;
+  }
+  return top;
+}
+
+/**
+ * Fetches live Top 10 from backend API first (live Tudum/JustWatch scrape), falling back to direct browser TMDb API on static hosts
+ */
+async function fetchLiveTop10Network(platform: 'netflix' | 'prime', forceRefresh: boolean): Promise<Top10PlatformData | null> {
+  const now = Date.now();
+  const defaultSourceUrl = platform === 'netflix'
+    ? 'https://www.netflix.com/tudum/top10/india'
+    : 'https://flixpatrol.com/top10/amazon-prime/india/';
+  const defaultSourceName = platform === 'netflix' ? 'Netflix Tudum India' : 'Amazon Prime Video India';
+
+  // 1. Primary: Live Express API endpoint (/api/top10/:platform) with cache busting
+  try {
+    const query = forceRefresh ? `?refresh=true&_t=${now}` : `?_t=${now}`;
+    const res = await fetch(`/api/top10/${platform}${query}`, {
+      cache: 'no-store',
+      headers: { 'Accept': 'application/json' }
+    });
+    const contentType = res.headers.get('content-type') || '';
+    if (res.ok && contentType.includes('application/json')) {
+      const data = await res.json();
+      if (data.success && Array.isArray(data.movies) && data.movies.length > 0) {
+        const normalizedMovies = data.movies.map((m: any, idx: number) => ({
+          ...m,
+          rank: m.rank || idx + 1,
+          poster: m.poster || m.thumbnail
+        }));
+        return {
+          platform,
+          sourceUrl: data.sourceUrl || defaultSourceUrl,
+          sourceName: defaultSourceName,
+          lastUpdated: now,
+          nextRefreshAt: now + CACHE_TTL_MS,
+          movies: normalizedMovies
+        };
+      }
+    }
+  } catch (err) {
+    console.warn(`[Top10] Backend /api/top10/${platform} unreachable, trying direct live browser fetch:`, err);
+  }
+
+  // 2. Static-hosting / Serverless fallback: Direct CORS TMDb India streaming charts
+  try {
+    const liveMovies = await fetchDirectBrowserTop10(platform);
+    if (liveMovies.length >= 6) {
+      return {
+        platform,
+        sourceUrl: defaultSourceUrl,
+        sourceName: defaultSourceName,
+        lastUpdated: now,
+        nextRefreshAt: now + CACHE_TTL_MS,
+        movies: liveMovies
+      };
+    }
+  } catch (err) {
+    console.warn(`[Top10] Direct browser live fetch failed for ${platform}:`, err);
+  }
+
+  return null;
+}
+
+/**
+ * Synchronous read of cached Top 10 for instant 0ms initial React state
+ */
+export function getInitialPlatformTop10(platform: 'netflix' | 'prime'): Movie[] {
+  const cached = getStoredTop10(platform);
+  if (cached && cached.movies.length > 0) {
+    return cached.movies;
+  }
+  return platform === 'netflix' ? NETFLIX_TUDUM_SNAPSHOT : PRIME_FLIXPATROL_SNAPSHOT;
+}
+
+/**
+ * Fetches Top 10 for a platform using instant stale-while-revalidate + live network sync
  */
 export async function getPlatformTop10(platform: 'netflix' | 'prime', forceRefresh: boolean = false): Promise<Top10PlatformData> {
   const cached = getStoredTop10(platform);
   const now = Date.now();
 
-  // If we have a valid, recent cache and not force-refreshing, return it immediately for instant 0ms load!
+  // If we have cached data and aren't forcing a refresh, return it immediately AND revalidate in background if > 5 min old
   if (cached && !forceRefresh && (now - cached.lastUpdated < CACHE_TTL_MS)) {
-    // If older than 1 hour, silently refresh in the background without blocking the UI
-    if (now - cached.lastUpdated > 60 * 60 * 1000) {
-      fetch(`/api/top10/${platform}`)
-        .then(res => res.json())
-        .then(data => {
-          if (data.success && Array.isArray(data.movies) && data.movies.length > 0) {
-            saveStoredTop10(platform, {
-              platform,
-              sourceUrl: data.sourceUrl || (platform === 'netflix' ? 'https://www.netflix.com/tudum/top10/india' : 'https://flixpatrol.com/top10/amazon-prime/india/2026-10-06/'),
-              sourceName: platform === 'netflix' ? 'Netflix Tudum India' : 'Amazon Prime Video India',
-              lastUpdated: data.lastUpdated || Date.now(),
-              nextRefreshAt: data.nextRefreshAt || (Date.now() + CACHE_TTL_MS),
-              movies: data.movies
-            });
-          }
-        })
-        .catch(() => {});
+    if (now - cached.lastUpdated >= BACKGROUND_REVALIDATE_MS) {
+      fetchLiveTop10Network(platform, false).then(fresh => {
+        if (fresh) {
+          saveStoredTop10(platform, fresh);
+        }
+      }).catch(() => {});
     }
     return cached;
   }
 
-  try {
-    const res = await fetch(`/api/top10/${platform}${forceRefresh ? '?refresh=true' : ''}`);
-    if (res.ok) {
-      const data = await res.json();
-      if (data.success && Array.isArray(data.movies) && data.movies.length > 0) {
-        const top10Data: Top10PlatformData = {
-          platform,
-          sourceUrl: data.sourceUrl || (platform === 'netflix' ? 'https://www.netflix.com/tudum/top10/india' : 'https://flixpatrol.com/top10/amazon-prime/india/2026-10-06/'),
-          sourceName: platform === 'netflix' ? 'Netflix Tudum India' : 'Amazon Prime Video India',
-          lastUpdated: data.lastUpdated || now,
-          nextRefreshAt: data.nextRefreshAt || (now + CACHE_TTL_MS),
-          movies: data.movies
-        };
-        saveStoredTop10(platform, top10Data);
-        return top10Data;
-      }
-    }
-  } catch (err) {
-    console.warn(`Failed to fetch fresh top 10 for ${platform}, using fallback:`, err);
+  const liveData = await fetchLiveTop10Network(platform, forceRefresh);
+  if (liveData) {
+    saveStoredTop10(platform, liveData);
+    return liveData;
   }
 
   // If network fetch fails, use cached if available
@@ -483,47 +594,96 @@ export async function getPlatformTop10(platform: 'netflix' | 'prime', forceRefre
     return cached;
   }
 
-  // Fallback if network or server is offline
+  // Offline fallback — do NOT persist as fresh cache so next load/sync will immediately try live fetch again
   const fallbackMovies = platform === 'netflix' ? NETFLIX_TUDUM_SNAPSHOT : PRIME_FLIXPATROL_SNAPSHOT;
-  const fallbackData: Top10PlatformData = {
+  return {
     platform,
-    sourceUrl: platform === 'netflix' ? 'https://www.netflix.com/tudum/top10/india' : 'https://flixpatrol.com/top10/amazon-prime/india/2026-10-06/',
+    sourceUrl: platform === 'netflix' ? 'https://www.netflix.com/tudum/top10/india' : 'https://flixpatrol.com/top10/amazon-prime/india/',
     sourceName: platform === 'netflix' ? 'Netflix Tudum India' : 'Amazon Prime Video India',
-    lastUpdated: now,
-    nextRefreshAt: now + CACHE_TTL_MS,
+    lastUpdated: 0,
+    nextRefreshAt: now,
     movies: fallbackMovies
   };
-  saveStoredTop10(platform, fallbackData);
-  return fallbackData;
 }
 
 /**
- * Initializes automatic background refreshing with active subscription
+ * Manual user-triggered Sync for a specific platform Top 10 chart
+ */
+export async function syncPlatformTop10(platform: 'netflix' | 'prime'): Promise<Top10PlatformData> {
+  if (typeof window !== 'undefined') {
+    try {
+      localStorage.removeItem(STORAGE_KEYS[platform]);
+    } catch {}
+  }
+  return getPlatformTop10(platform, true);
+}
+
+/**
+ * Manual user-triggered Sync for both Netflix and Prime Video Top 10 charts
+ */
+export async function syncAllTop10(): Promise<{ netflix: Top10PlatformData; prime: Top10PlatformData }> {
+  const [netflix, prime] = await Promise.all([
+    syncPlatformTop10('netflix'),
+    syncPlatformTop10('prime')
+  ]);
+  return { netflix, prime };
+}
+
+/**
+ * Initializes automatic live background refreshing on mount, tab focus/return, and periodic interval
  */
 export function initTop10AutoRefresh(onRefresh?: (platform: 'netflix' | 'prime', data: Top10PlatformData) => void): () => void {
   if (onRefresh) {
     refreshListeners.add(onRefresh);
   }
 
-  const checkAndSchedule = async () => {
+  const syncIfStale = async (maxAgeMs: number) => {
     const platforms: ('netflix' | 'prime')[] = ['netflix', 'prime'];
-    for (const p of platforms) {
-      const cached = getStoredTop10(p);
-      const now = Date.now();
-      if (!cached || (now - cached.lastUpdated >= CACHE_TTL_MS)) {
-        try {
-          const fresh = await getPlatformTop10(p, true);
-          if (onRefresh) onRefresh(p, fresh);
-        } catch {}
-      }
-    }
+    await Promise.all(
+      platforms.map(async (p) => {
+        const cached = getStoredTop10(p);
+        const now = Date.now();
+        if (!cached || (now - cached.lastUpdated >= maxAgeMs)) {
+          try {
+            const fresh = await fetchLiveTop10Network(p, false);
+            if (fresh) {
+              saveStoredTop10(p, fresh);
+            }
+          } catch {}
+        }
+      })
+    );
   };
 
-  checkAndSchedule();
-  // Check every 15 minutes for new updates
-  const intervalId = setInterval(checkAndSchedule, 15 * 60 * 1000);
+  // Immediately check live server on page load if cache is missing or older than 5 minutes
+  syncIfStale(BACKGROUND_REVALIDATE_MS);
+
+  // Automatically check whenever the user switches back to this browser tab or regains internet
+  const handleVisibilityOrFocus = () => {
+    if (typeof document !== 'undefined' && document.visibilityState === 'hidden') return;
+    syncIfStale(BACKGROUND_REVALIDATE_MS);
+  };
+
+  if (typeof window !== 'undefined') {
+    window.addEventListener('focus', handleVisibilityOrFocus);
+    window.addEventListener('online', handleVisibilityOrFocus);
+  }
+  if (typeof document !== 'undefined') {
+    document.addEventListener('visibilitychange', handleVisibilityOrFocus);
+  }
+
+  // Check every 15 minutes while browsing
+  const intervalId = setInterval(() => syncIfStale(CACHE_TTL_MS), 15 * 60 * 1000);
+
   return () => {
     clearInterval(intervalId);
+    if (typeof window !== 'undefined') {
+      window.removeEventListener('focus', handleVisibilityOrFocus);
+      window.removeEventListener('online', handleVisibilityOrFocus);
+    }
+    if (typeof document !== 'undefined') {
+      document.removeEventListener('visibilitychange', handleVisibilityOrFocus);
+    }
     if (onRefresh) {
       refreshListeners.delete(onRefresh);
     }

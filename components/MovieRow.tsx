@@ -1,5 +1,5 @@
 import React, { useRef, useState, useEffect } from 'react';
-import { ChevronLeft, ChevronRight, Share2, Check, Eye, Play, AlertTriangle, ExternalLink, Bookmark, Heart } from 'lucide-react';
+import { ChevronLeft, ChevronRight, Share2, Check, Eye, Play, AlertTriangle, ExternalLink, Bookmark, Heart, RefreshCw } from 'lucide-react';
 import { Movie } from '../types.ts';
 import { ReportIssueModal } from './ReportIssueModal.tsx';
 import { isMovieSaved, isMovieLiked, toggleSaveMovie, toggleLikeMovie, getSavedMovieIdSet, getLikedMovieIdSet } from '../services/userLibraryService.ts';
@@ -15,6 +15,8 @@ interface MovieRowProps {
   isTop10?: boolean;
   sourceUrl?: string;
   isLoading?: boolean;
+  onSync?: () => Promise<void> | void;
+  isSyncing?: boolean;
 }
 
 const formatViews = (views: number) => {
@@ -23,10 +25,11 @@ const formatViews = (views: number) => {
   return views.toString();
 };
 
-const MovieRow: React.FC<MovieRowProps> = ({ title, movies, onMovieClick, onPlay, isTop10, sourceUrl, isLoading = false }) => {
+const MovieRow: React.FC<MovieRowProps> = ({ title, movies, onMovieClick, onPlay, isTop10, sourceUrl, isLoading = false, onSync, isSyncing = false }) => {
   const rowRef = useRef<HTMLDivElement>(null);
   const [copiedId, setCopiedId] = useState<string | null>(null);
   const [copiedCategory, setCopiedCategory] = useState(false);
+  const [syncedNotice, setSyncedNotice] = useState(false);
   const [reportingMovie, setReportingMovie] = useState<Movie | null>(null);
   const [savedIds, setSavedIds] = useState<Set<string>>(() => new Set());
   const [likedIds, setLikedIds] = useState<Set<string>>(() => new Set());
@@ -123,6 +126,39 @@ const MovieRow: React.FC<MovieRowProps> = ({ title, movies, onMovieClick, onPlay
               {copiedCategory ? 'Copied' : 'Share'}
             </span>
           </button>
+
+          {onSync && (
+            <button
+              type="button"
+              disabled={isSyncing}
+              onClick={async (e) => {
+                e.stopPropagation();
+                if (isSyncing) return;
+                try {
+                  await onSync();
+                  setSyncedNotice(true);
+                  setTimeout(() => setSyncedNotice(false), 2500);
+                } catch {}
+              }}
+              className={`shrink-0 flex items-center space-x-1.5 px-2.5 py-1 rounded-full border transition-all duration-300 shadow-md ${
+                syncedNotice
+                  ? 'bg-emerald-600/90 border-emerald-500 text-white'
+                  : isSyncing
+                    ? 'bg-red-600/20 border-red-500/40 text-red-300 cursor-wait'
+                    : 'bg-white/5 border-white/10 hover:bg-white/15 hover:border-white/25 text-gray-300 hover:text-white active:scale-95'
+              }`}
+              title={`Sync latest ${title}`}
+            >
+              {syncedNotice ? (
+                <Check className="w-3 h-3 text-white" />
+              ) : (
+                <RefreshCw className={`w-3 h-3 ${isSyncing ? 'animate-spin text-red-400' : 'text-gray-300'}`} />
+              )}
+              <span className="text-[10px] font-bold uppercase tracking-wider">
+                {isSyncing ? 'Syncing...' : syncedNotice ? 'Synced' : 'Sync'}
+              </span>
+            </button>
+          )}
         </div>
         
         <div className="hidden md:flex items-center space-x-1 opacity-0 group-hover/row:opacity-100 transition-opacity duration-300 shrink-0">

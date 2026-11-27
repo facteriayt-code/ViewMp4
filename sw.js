@@ -1,5 +1,5 @@
 // GeminiStream PWA High-Performance Service Worker
-const CACHE_NAME = 'geministream-v1';
+const CACHE_NAME = 'geministream-v2';
 const PRECACHE_ASSETS = [
   '/',
   '/index.html',

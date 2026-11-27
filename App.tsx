@@ -32,7 +32,8 @@ import { ContinueWatchingRow } from './components/ContinueWatchingRow.tsx';
 import { getContinueWatchingList, removeContinueWatching, subscribeToContinueWatching } from './services/continueWatchingService.ts';
 import { PlatformId } from './services/platformCatalog.ts';
 import { AdGuardDnsModal } from './components/AdGuardDnsModal.tsx';
-import { getPlatformTop10, initTop10AutoRefresh, NETFLIX_TUDUM_SNAPSHOT, PRIME_FLIXPATROL_SNAPSHOT } from './services/top10Service.ts';
+import { getPlatformTop10, initTop10AutoRefresh, getInitialPlatformTop10, syncPlatformTop10 } from './services/top10Service.ts';
+import { getCachedIndianBlockbusters, fetchIndianBlockbusters } from './services/indianMoviesService.ts';
 import { BingrNavigation, BingrNavTab } from './components/BingrNavigation.tsx';
 import { RandomMovieSelectorModal } from './components/RandomMovieSelectorModal.tsx';
 import { PersonalizedRecommendationsModal } from './components/PersonalizedRecommendationsModal.tsx';
@@ -67,8 +68,10 @@ const App: React.FC = () => {
   const [isSyncing, setIsSyncing] = useState(true);
   const [isOnline, setIsOnline] = useState(true);
   const [movieToUnlock, setMovieToUnlock] = useState<Movie | null>(null);
-  const [netflixTop10, setNetflixTop10] = useState<Movie[]>(NETFLIX_TUDUM_SNAPSHOT);
-  const [primeTop10, setPrimeTop10] = useState<Movie[]>(PRIME_FLIXPATROL_SNAPSHOT);
+  const [netflixTop10, setNetflixTop10] = useState<Movie[]>(() => getInitialPlatformTop10('netflix'));
+  const [primeTop10, setPrimeTop10] = useState<Movie[]>(() => getInitialPlatformTop10('prime'));
+  const [syncingTop10, setSyncingTop10] = useState<{ netflix: boolean; prime: boolean }>({ netflix: false, prime: false });
+  const [indianBlockbusters, setIndianBlockbusters] = useState<Movie[]>(() => getCachedIndianBlockbusters());
   const [showRandomModal, setShowRandomModal] = useState(false);
   const [showRecommendationsModal, setShowRecommendationsModal] = useState(false);
   const [showAccountModal, setShowAccountModal] = useState(false);
@@ -123,6 +126,32 @@ const App: React.FC = () => {
       isMounted = false;
       cleanup();
     };
+  }, []);
+
+  const handleSyncTop10 = async (platform: 'netflix' | 'prime') => {
+    setSyncingTop10(prev => ({ ...prev, [platform]: true }));
+    try {
+      const fresh = await syncPlatformTop10(platform);
+      if (fresh.movies.length > 0) {
+        if (platform === 'netflix') setNetflixTop10(fresh.movies);
+        if (platform === 'prime') setPrimeTop10(fresh.movies);
+      }
+    } finally {
+      setSyncingTop10(prev => ({ ...prev, [platform]: false }));
+    }
+  };
+
+  // Load curated + live TMDb Indian Blockbusters & Great Cinema for Home category
+  useEffect(() => {
+    let isMounted = true;
+    fetchIndianBlockbusters()
+      .then((list) => {
+        if (isMounted && list.length > 0) {
+          setIndianBlockbusters(list);
+        }
+      })
+      .catch((err) => console.warn('Indian blockbusters load error:', err));
+    return () => { isMounted = false; };
   }, []);
 
   // Active Streaming Platform Replica State (Netflix, Prime Video, Disney+, Apple TV+, Max, Hulu)
@@ -386,7 +415,11 @@ const App: React.FC = () => {
       const category = params.get('cat');
 
       if (videoId) {
-        const target = movies.find(m => m.id === videoId);
+        const target =
+          movies.find(m => m.id === videoId) ||
+          indianBlockbusters.find(m => m.id === videoId) ||
+          netflixTop10.find(m => m.id === videoId) ||
+          primeTop10.find(m => m.id === videoId);
         if (target) {
           const autoplay = params.get('autoplay') !== 'false';
           if (autoplay) {
@@ -468,6 +501,10 @@ const App: React.FC = () => {
 
     return [
       { 
+        title: 'Indian Blockbusters & Great Cinema', 
+        movies: indianBlockbusters
+      },
+      { 
         title: 'Personalized For You (Bingr Algorithm)', 
         movies: personalizedList 
       },
@@ -500,7 +537,7 @@ const App: React.FC = () => {
         movies: pool.slice(0, 32) 
       }
     ];
-  }, [filteredMovies]);
+  }, [filteredMovies, indianBlockbusters, continueWatchingItems]);
 
   // Featured Hero movie and spotlight carousel playlist (matches popular movies from TMDb / https://www.themoviedb.org/movie)
   const featuredSpotlightMovies = useMemo(() => {
@@ -903,10 +940,12 @@ const App: React.FC = () => {
                         onPlay={handlePlay} 
                         isTop10={true}
                         sourceUrl="https://www.netflix.com/tudum/top10/india"
+                        onSync={() => handleSyncTop10('netflix')}
+                        isSyncing={syncingTop10.netflix}
                       />
                     )}
 
-                    {/* Top 10 on Prime Video India Today (According to FlixPatrol) */}
+                    {/* Top 10 on Prime Video India Today */}
                     {primeTop10.length > 0 && (
                       <MovieRow 
                         title="Top 10 on Prime Video India Today" 
@@ -914,7 +953,9 @@ const App: React.FC = () => {
                         onMovieClick={handleSelectMovie} 
                         onPlay={handlePlay} 
                         isTop10={true}
-                        sourceUrl="https://flixpatrol.com/top10/amazon-prime/india/2026-10-06/"
+                        sourceUrl="https://flixpatrol.com/top10/amazon-prime/india/"
+                        onSync={() => handleSyncTop10('prime')}
+                        isSyncing={syncingTop10.prime}
                       />
                     )}
                   </div>
