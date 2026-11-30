@@ -144,7 +144,7 @@ export const ReportIssueModal: React.FC<ReportIssueModalProps> = ({
           {/* Target Movie Banner */}
           <div className="flex items-center space-x-3 bg-zinc-900/80 p-3 rounded-2xl border border-white/10">
             <img 
-              src={movie.thumbnail} 
+              src={movie.thumbnail || movie.poster || movie.backdrop || "https://images.unsplash.com/photo-1594909122845-11baa439b7bf?q=80&w=600&auto=format&fit=crop"} 
               alt={movie.title}
               className="w-12 h-16 object-cover rounded-xl shrink-0 border border-white/10" 
             />

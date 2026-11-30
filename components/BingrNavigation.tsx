@@ -159,7 +159,7 @@ export const BingrNavigation: React.FC<BingrNavigationProps> = ({
 
                   {/* Icon / User Avatar */}
                   <span className="shrink-0 flex items-center justify-center w-8 h-8 transition-transform duration-300 group-hover:scale-110">
-                    {item.isAvatar && user ? (
+                    {item.isAvatar && user?.avatar ? (
                       <img
                         src={user.avatar}
                         alt={user.name}
@@ -337,7 +337,7 @@ export const BingrNavigation: React.FC<BingrNavigationProps> = ({
 
                 {/* Icon */}
                 <span className={`relative z-10 transition-transform duration-300 ${isActive ? 'scale-110' : ''}`}>
-                  {item.isAvatar && user ? (
+                  {item.isAvatar && user?.avatar ? (
                     <img
                       src={user.avatar}
                       alt={user.name}

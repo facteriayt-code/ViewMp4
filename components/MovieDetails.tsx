@@ -305,7 +305,7 @@ export const MovieDetails: React.FC<MovieDetailsProps> = ({
           </div>
         ) : (
           <img 
-            src={movie.backdrop || movie.thumbnail} 
+            src={movie.backdrop || movie.thumbnail || movie.poster || "https://images.unsplash.com/photo-1489599849927-2ee91cede3ba?q=80&w=1400&auto=format&fit=crop"} 
             alt={movie.title}
             className="w-full h-full object-cover object-center brightness-[0.65] md:brightness-[0.75] scale-105 transition-all duration-1000"
             onError={(e) => {
@@ -518,7 +518,7 @@ export const MovieDetails: React.FC<MovieDetailsProps> = ({
                 >
                   <div className="relative aspect-video w-full overflow-hidden bg-zinc-950">
                     <img 
-                      src={ep.thumbnail} 
+                      src={ep.thumbnail || movie.backdrop || movie.thumbnail || "https://images.unsplash.com/photo-1489599849927-2ee91cede3ba?q=80&w=1080&auto=format&fit=crop"} 
                       alt={ep.title} 
                       className="w-full h-full object-cover group-hover/ep:scale-105 transition-transform duration-500 brightness-90"
                     />
@@ -679,7 +679,7 @@ export const MovieDetails: React.FC<MovieDetailsProps> = ({
               >
                 <div className="relative rounded-lg overflow-hidden aspect-[2/3] bg-[#1a1c24] ring-1 ring-white/5 transition-all duration-300 group-hover/card:ring-white/20 group-hover/card:-translate-y-2 shadow-lg">
                   <img 
-                    src={rec.thumbnail || rec.poster || rec.backdrop} 
+                    src={rec.thumbnail || rec.poster || rec.backdrop || "https://images.unsplash.com/photo-1594909122845-11baa439b7bf?q=80&w=1080&auto=format&fit=crop"} 
                     alt={rec.title} 
                     className="w-full h-full object-cover object-center brightness-[0.92] group-hover/card:brightness-75 transition-all duration-500 pointer-events-none"
                     loading="lazy"

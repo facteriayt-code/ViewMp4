@@ -355,7 +355,11 @@ const Navbar: React.FC<NavbarProps> = ({
               onClick={() => setShowDropdown(!showDropdown)}
               className="flex items-center space-x-1 group focus:outline-none"
             >
-              <img src={user.avatar} alt={user.name} className="w-7 h-7 sm:w-8 sm:h-8 rounded-full border border-white/20 group-hover:border-white transition object-cover" />
+              <img
+                src={user.avatar || `https://ui-avatars.com/api/?name=${encodeURIComponent(user.name || 'User')}&background=E50914&color=fff`}
+                alt={user.name}
+                className="w-7 h-7 sm:w-8 sm:h-8 rounded-full border border-white/20 group-hover:border-white transition object-cover"
+              />
             </button>
             
             {showDropdown && (

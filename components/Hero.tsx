@@ -90,12 +90,14 @@ const Hero: React.FC<HeroProps> = ({ movie, featuredMovies, onInfoClick, onPlay 
         />
       ) : (
         <div className="w-full h-full relative overflow-hidden bg-gradient-to-br from-zinc-950 via-[#0d1117] to-zinc-950">
-          <img 
-            key={`ambient-${activeMovie.id}`}
-            src={activeMovie.thumbnail || activeMovie.poster} 
-            alt={activeMovie.title} 
-            className="w-full h-full object-cover blur-3xl opacity-35 scale-110 brightness-50"
-          />
+          {(activeMovie.thumbnail || activeMovie.poster) && (
+            <img 
+              key={`ambient-${activeMovie.id}`}
+              src={activeMovie.thumbnail || activeMovie.poster} 
+              alt={activeMovie.title} 
+              className="w-full h-full object-cover blur-3xl opacity-35 scale-110 brightness-50"
+            />
+          )}
         </div>
       )}
 
@@ -170,7 +172,7 @@ const Hero: React.FC<HeroProps> = ({ movie, featuredMovies, onInfoClick, onPlay 
               className="w-16 aspect-[2/3] rounded-xl overflow-hidden border border-white/25 shadow-xl bg-zinc-900 shrink-0 cursor-pointer active:scale-95 transition-transform"
             >
               <img
-                src={activeMovie.thumbnail || activeMovie.poster || activeMovie.backdrop}
+                src={activeMovie.thumbnail || activeMovie.poster || activeMovie.backdrop || 'https://images.unsplash.com/photo-1594909122845-11baa439b7bf?q=80&w=1080&auto=format&fit=crop'}
                 alt={activeMovie.title}
                 className="w-full h-full object-cover object-center"
               />
@@ -265,7 +267,7 @@ const Hero: React.FC<HeroProps> = ({ movie, featuredMovies, onInfoClick, onPlay 
             <div className="relative w-36 sm:w-44 md:w-48 lg:w-56 aspect-[2/3] rounded-2xl overflow-hidden border border-white/20 bg-zinc-900 shadow-[0_20px_50px_rgba(0,0,0,0.95)] ring-1 ring-white/10">
               <img
                 key={`poster-${activeMovie.id}`}
-                src={activeMovie.thumbnail || activeMovie.poster || activeMovie.backdrop}
+                src={activeMovie.thumbnail || activeMovie.poster || activeMovie.backdrop || 'https://images.unsplash.com/photo-1594909122845-11baa439b7bf?q=80&w=1080&auto=format&fit=crop'}
                 alt={activeMovie.title}
                 className="w-full h-full object-cover object-center group-hover/spotlight-poster:scale-105 transition-transform duration-500"
               />

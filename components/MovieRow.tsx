@@ -207,7 +207,7 @@ const MovieRow: React.FC<MovieRowProps> = ({ title, movies, onMovieClick, onPlay
               <div className="w-[130px] sm:w-[160px] md:w-[185px] lg:w-[200px] flex flex-col shrink-0">
                 <div className="relative rounded-lg overflow-hidden aspect-[2/3] bg-[#1a1c24] ring-1 ring-white/5 transition-all duration-300 group-hover/card:ring-white/20 group-hover/card:-translate-y-2 shadow-lg">
                   <img 
-                    src={movie.thumbnail || movie.poster || movie.backdrop} 
+                    src={movie.thumbnail || movie.poster || movie.backdrop || "https://images.unsplash.com/photo-1594909122845-11baa439b7bf?q=80&w=1080&auto=format&fit=crop"} 
                     alt={movie.title} 
                     className="w-full h-full object-cover object-center brightness-[0.92] group-hover/card:brightness-75 transition-all duration-300 pointer-events-none"
                     loading="lazy"

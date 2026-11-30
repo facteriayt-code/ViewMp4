@@ -64,8 +64,284 @@ export const DIRECTORY_QUICK_SECTIONS = [
   { id: 'docs', label: 'Documentaries', path: '/Video%20%26%20Documentary/', group: 'More' },
 ] as const;
 
+const FS_PLUS_ORIGIN = 'https://fs.plus.net.bd';
+const FS_PLUS_ALLOWED_ROOTS = [
+  '/Movies/',
+  '/TV-Series/',
+  '/Video%20%26%20Documentary/',
+];
+const VIDEO_EXTENSIONS = new Set(['mp4', 'mkv', 'webm', 'mov', 'avi', 'm4v', 'ts']);
+const SUBTITLE_EXTENSIONS = new Set(['srt', 'vtt']);
+const IMAGE_EXTENSIONS = new Set(['jpg', 'jpeg', 'png', 'webp']);
+
+const CLIENT_SEARCH_PATHS: { path: string; category: string }[] = [
+  { path: '/Movies/Hindi/2026/', category: 'Hindi (2026)' },
+  { path: '/Movies/Hindi/2025/', category: 'Hindi (2025)' },
+  { path: '/Movies/English/2026/', category: 'English (2026)' },
+  { path: '/Movies/English/2025/', category: 'English (2025)' },
+  { path: '/Movies/South-Indian/2026/', category: 'South Indian (2026)' },
+  { path: '/Movies/South-Indian/2025/', category: 'South Indian (2025)' },
+  { path: '/Movies/Asian/2026/', category: 'Asian (2026)' },
+  { path: '/Movies/Indian-Bangla/2026/', category: 'Indian Bangla (2026)' },
+  { path: '/TV-Series/English/', category: 'English TV Series' },
+  { path: '/TV-Series/Indian-Web-Shows/', category: 'Indian Web Shows' },
+  { path: '/TV-Series/Korean/', category: 'Korean Series' },
+  { path: '/TV-Series/Japanese-Anime-Animated/', category: 'Anime' },
+];
+
 const browseCache = new Map<string, { data: DirectoryBrowseResponse; expiresAt: number }>();
 const CACHE_TTL_MS = 5 * 60 * 1000;
+let clientSearchIndexCache: { items: DirectoryItem[]; expiresAt: number } | null = null;
+let backendApiAvailable: boolean | null = null;
+
+function sanitizeClientDirPath(rawPath: string): string | null {
+  const input = String(rawPath || '/Movies/').trim();
+  if (!input || input.length > 512) return null;
+  if (input.includes('\\') || input.includes('\0') || /[\r\n]/.test(input)) return null;
+  if (/^[a-zA-Z][a-zA-Z0-9+.-]*:/.test(input) || input.startsWith('//')) return null;
+
+  let decoded = input;
+  try {
+    decoded = decodeURIComponent(input);
+  } catch {
+    return null;
+  }
+
+  if (decoded.includes('..') || decoded.includes('\\') || decoded.includes('@')) return null;
+
+  const isDir = input.endsWith('/');
+  const segments = decoded.split('/').filter(Boolean);
+  const rfc3986Encode = (seg: string) =>
+    encodeURIComponent(seg).replace(/[!'()*]/g, (c) => `%${c.charCodeAt(0).toString(16).toUpperCase()}`);
+  const encodedPath =
+    '/' + segments.map(rfc3986Encode).join('/') + (segments.length > 0 && isDir ? '/' : '');
+
+  if (encodedPath === '/') return '/';
+
+  const allowed = FS_PLUS_ALLOWED_ROOTS.some(
+    (root) => encodedPath === root || encodedPath.startsWith(root) || encodedPath + '/' === root
+  );
+  if (!allowed) return null;
+
+  const verifiedUrl = new URL(encodedPath, FS_PLUS_ORIGIN);
+  if (verifiedUrl.origin !== FS_PLUS_ORIGIN) return null;
+
+  return encodedPath;
+}
+
+function formatBytesClient(bytes: number | null): string {
+  if (bytes === null || !Number.isFinite(bytes) || bytes <= 0) return '';
+  const units = ['B', 'KB', 'MB', 'GB', 'TB'];
+  let val = bytes;
+  let idx = 0;
+  while (val >= 1024 && idx < units.length - 1) {
+    val /= 1024;
+    idx++;
+  }
+  return `${val >= 10 ? val.toFixed(1) : val.toFixed(2)} ${units[idx]}`;
+}
+
+function parseClientEntry(
+  href: string,
+  size: number | null,
+  time: number | null,
+  category?: string
+): DirectoryItem {
+  const isFolder = href.endsWith('/');
+  const trimmed = href.replace(/\/$/, '');
+  const rawSegment = trimmed.split('/').pop() || '';
+  let name = rawSegment;
+  try {
+    name = decodeURIComponent(rawSegment);
+  } catch {
+    name = rawSegment;
+  }
+
+  const extMatch = !isFolder ? name.match(/\.([a-zA-Z0-9]{2,5})$/) : null;
+  const extension = extMatch ? extMatch[1].toLowerCase() : '';
+
+  let type: DirectoryItemType = 'other';
+  if (isFolder) type = 'folder';
+  else if (VIDEO_EXTENSIONS.has(extension)) type = 'video';
+  else if (SUBTITLE_EXTENSIONS.has(extension)) type = 'subtitle';
+  else if (IMAGE_EXTENSIONS.has(extension)) type = 'image';
+
+  const yearMatch = name.match(/(?:\(|\[|\b)(19\d{2}|20\d{2})(?:\)|\]|\b)/);
+  const year = yearMatch ? parseInt(yearMatch[1], 10) : null;
+
+  const tmdbMatch = name.match(/\[tmdb-(\d+)\]/i);
+  const tmdbId = tmdbMatch ? parseInt(tmdbMatch[1], 10) : null;
+
+  const qualityMatch = name.match(
+    /\b(2160p|4K|1080p|720p|480p|HDR|WEB-DL|WEBRip|BluRay|HEVC|x265|Camrip)\b/i
+  );
+  const quality = qualityMatch ? qualityMatch[1].toUpperCase() : null;
+
+  const displayName = name
+    .replace(/\s*\[tmdb-\d+\]\s*/gi, ' ')
+    .replace(/\s+/g, ' ')
+    .trim();
+
+  return {
+    name,
+    displayName: displayName || name,
+    href,
+    type,
+    size: typeof size === 'number' ? size : null,
+    sizeFormatted: formatBytesClient(typeof size === 'number' ? size : null),
+    modifiedAt: typeof time === 'number' ? time : null,
+    directUrl: isFolder ? null : `${FS_PLUS_ORIGIN}${href}`,
+    extension,
+    year,
+    tmdbId,
+    quality,
+    ...(category ? { category } : {}),
+  };
+}
+
+function buildClientBreadcrumbs(dirPath: string): { label: string; path: string }[] {
+  const crumbs: { label: string; path: string }[] = [{ label: 'Directory', path: '/' }];
+  const parts = dirPath.split('/').filter(Boolean);
+  let acc = '';
+  for (const part of parts) {
+    acc += `/${part}`;
+    let label = part;
+    try {
+      label = decodeURIComponent(part);
+    } catch {
+      label = part;
+    }
+    crumbs.push({ label, path: `${acc}/` });
+  }
+  return crumbs;
+}
+
+function getClientParentPath(dirPath: string): string | null {
+  if (dirPath === '/') return null;
+  const parts = dirPath.split('/').filter(Boolean);
+  if (parts.length <= 1) return '/';
+  parts.pop();
+  return '/' + parts.join('/') + '/';
+}
+
+async function fetchViaBrowserRelay(targetUrl: string): Promise<string> {
+  const relays = [
+    `https://api.allorigins.win/raw?url=${encodeURIComponent(targetUrl)}`,
+    `https://api.codetabs.com/v1/proxy?quest=${encodeURIComponent(targetUrl)}`,
+    `https://api.cors.lol/?url=${encodeURIComponent(targetUrl)}`,
+  ];
+
+  const attemptRelay = async (relayUrl: string): Promise<string> => {
+    const controller = new AbortController();
+    const timer = setTimeout(() => controller.abort(), 7000);
+    try {
+      const resp = await fetch(relayUrl, { signal: controller.signal });
+      if (!resp.ok) throw new Error(`Relay HTTP ${resp.status}`);
+      const html = await resp.text();
+      if (html && (html.includes('id="fallback"') || html.includes('fb-n'))) {
+        return html;
+      }
+      throw new Error('Relay did not return directory HTML');
+    } finally {
+      clearTimeout(timer);
+    }
+  };
+
+  try {
+    return await Promise.any(relays.map(attemptRelay));
+  } catch {
+    throw new Error('Directory server could not be reached. Please redeploy or try again.');
+  }
+}
+
+function parseH5aiFallbackHtml(html: string, normalizedDir: string): DirectoryItem[] {
+  const decodedDir = decodeURIComponent(normalizedDir);
+  const rowRegex =
+    /<tr[^>]*>[\s\S]*?<td class="fb-n"><a href="([^"]+)">([^<]+)<\/a><\/td><td class="fb-d">([^<]*)<\/td><td class="fb-s">([^<]*)<\/td>[\s\S]*?<\/tr>/gi;
+  const items: DirectoryItem[] = [];
+  let match: RegExpExecArray | null;
+
+  while ((match = rowRegex.exec(html)) !== null) {
+    const href = match[1];
+    if (!href || href === '..') continue;
+    let decodedHref = href;
+    try {
+      decodedHref = decodeURIComponent(href);
+    } catch {
+      decodedHref = href;
+    }
+    if (decodedHref === decodedDir || !decodedHref.startsWith(decodedDir)) continue;
+
+    const dateStr = match[3]?.trim();
+    const sizeStr = match[4]?.trim();
+    let sizeBytes: number | null = null;
+    if (sizeStr) {
+      const kbMatch = sizeStr.match(/([\d.]+)\s*KB/i);
+      const mbMatch = sizeStr.match(/([\d.]+)\s*MB/i);
+      const gbMatch = sizeStr.match(/([\d.]+)\s*GB/i);
+      if (gbMatch) sizeBytes = Math.round(parseFloat(gbMatch[1]) * 1024 * 1024 * 1024);
+      else if (mbMatch) sizeBytes = Math.round(parseFloat(mbMatch[1]) * 1024 * 1024);
+      else if (kbMatch) sizeBytes = Math.round(parseFloat(kbMatch[1]) * 1024);
+    }
+    const timestamp = dateStr ? Date.parse(dateStr.replace(' ', 'T') + 'Z') : null;
+    items.push(parseClientEntry(href, sizeBytes, Number.isFinite(timestamp) ? timestamp : null));
+  }
+
+  return items;
+}
+
+async function fetchFsPlusItemsBrowserFallback(dirPath: string): Promise<DirectoryItem[]> {
+  const normalizedDir = sanitizeClientDirPath(dirPath.endsWith('/') ? dirPath : `${dirPath}/`);
+  if (!normalizedDir) {
+    throw new Error('Invalid or restricted directory path.');
+  }
+  if (normalizedDir === '/') {
+    return [
+      parseClientEntry('/Movies/', null, null),
+      parseClientEntry('/TV-Series/', null, null),
+      parseClientEntry('/Video%20%26%20Documentary/', null, null),
+    ];
+  }
+
+  const targetUrl = new URL(normalizedDir, FS_PLUS_ORIGIN).toString();
+  const html = await fetchViaBrowserRelay(targetUrl);
+  const items = parseH5aiFallbackHtml(html, normalizedDir);
+
+  const isYearDirectory =
+    items.length > 0 && items.every((i) => i.type === 'folder' && /^(19|20)\d{2}/.test(i.name));
+  items.sort((a, b) => {
+    if (a.type === 'folder' && b.type !== 'folder') return -1;
+    if (a.type !== 'folder' && b.type === 'folder') return 1;
+    if (isYearDirectory) return b.name.localeCompare(a.name, undefined, { numeric: true });
+    if (a.type === 'video' && b.type !== 'video') return -1;
+    if (a.type !== 'video' && b.type === 'video') return 1;
+    return a.name.localeCompare(b.name, undefined, { numeric: true });
+  });
+
+  return items;
+}
+
+async function tryFetchJsonApi<T>(url: string): Promise<T | null> {
+  try {
+    const resp = await fetch(url, { headers: { Accept: 'application/json' } });
+    const contentType = (resp.headers.get('content-type') || '').toLowerCase();
+    // Guard against Vercel/static host returning HTML or plain-text 404 ("The page could not be found")
+    if (!contentType.includes('application/json')) {
+      if (resp.status === 404) {
+        backendApiAvailable = false;
+      }
+      return null;
+    }
+    const data = (await resp.json()) as any;
+    if (resp.ok && data?.success) {
+      backendApiAvailable = true;
+      return data as T;
+    }
+    return null;
+  } catch {
+    return null;
+  }
+}
 
 export async function browseMovieDirectory(
   dirPath: string = '/Movies/',
@@ -79,32 +355,75 @@ export async function browseMovieDirectory(
     }
   }
 
-  const url = `/api/directory/browse?path=${encodeURIComponent(dirPath)}${forceRefresh ? '&refresh=true' : ''}`;
-  const resp = await fetch(url);
-  const data = (await resp.json()) as DirectoryBrowseResponse;
-
-  if (!resp.ok || !data.success) {
-    throw new Error(data.error || `Failed to load directory (${resp.status})`);
+  // 1. Primary: First-party API (/api/directory.ts on Vercel OR Express /api/directory in preview/Cloud Run)
+  const primaryUrl = `/api/directory?action=browse&path=${encodeURIComponent(dirPath)}${forceRefresh ? '&refresh=true' : ''}`;
+  const apiData =
+    (await tryFetchJsonApi<DirectoryBrowseResponse>(primaryUrl)) ||
+    (await tryFetchJsonApi<DirectoryBrowseResponse>(
+      `/api/directory/browse?path=${encodeURIComponent(dirPath)}${forceRefresh ? '&refresh=true' : ''}`
+    ));
+  if (apiData) {
+    browseCache.set(cacheKey, { data: apiData, expiresAt: Date.now() + CACHE_TTL_MS });
+    return apiData;
   }
 
-  browseCache.set(cacheKey, {
-    data,
-    expiresAt: Date.now() + CACHE_TTL_MS,
-  });
+  // 2. Fallback: Direct browser relay + h5ai HTML parser (works even on pure static hosts without /api)
+  const normalized = sanitizeClientDirPath(dirPath.endsWith('/') ? dirPath : `${dirPath}/`) || '/Movies/';
+  const items = await fetchFsPlusItemsBrowserFallback(normalized);
+  const fallbackData: DirectoryBrowseResponse = {
+    success: true,
+    source: FS_PLUS_ORIGIN,
+    path: normalized,
+    parentPath: getClientParentPath(normalized),
+    breadcrumbs: buildClientBreadcrumbs(normalized),
+    items,
+    totalCount: items.length,
+    cached: false,
+  };
 
-  return data;
+  browseCache.set(cacheKey, { data: fallbackData, expiresAt: Date.now() + CACHE_TTL_MS });
+  return fallbackData;
 }
 
 export async function resolveDirectoryFolder(folderPath: string): Promise<DirectoryResolveResponse> {
-  const url = `/api/directory/resolve?path=${encodeURIComponent(folderPath)}`;
-  const resp = await fetch(url);
-  const data = (await resp.json()) as DirectoryResolveResponse;
+  // 1. Primary: First-party API
+  const apiData =
+    (await tryFetchJsonApi<DirectoryResolveResponse>(
+      `/api/directory?action=resolve&path=${encodeURIComponent(folderPath)}`
+    )) ||
+    (await tryFetchJsonApi<DirectoryResolveResponse>(
+      `/api/directory/resolve?path=${encodeURIComponent(folderPath)}`
+    ));
+  if (apiData) return apiData;
 
-  if (!resp.ok || !data.success) {
-    throw new Error(data.error || `Failed to inspect folder (${resp.status})`);
+  // 2. Fallback: Browser relay + HTML parser
+  const normalized = sanitizeClientDirPath(folderPath.endsWith('/') ? folderPath : `${folderPath}/`);
+  if (!normalized || normalized === '/') {
+    throw new Error('Invalid folder path.');
   }
 
-  return data;
+  const items = await fetchFsPlusItemsBrowserFallback(normalized);
+  const videos = items
+    .filter((i) => i.type === 'video')
+    .sort((a, b) => {
+      if (a.extension === 'mp4' && b.extension !== 'mp4') return -1;
+      if (a.extension !== 'mp4' && b.extension === 'mp4') return 1;
+      return (b.size || 0) - (a.size || 0);
+    });
+  const subtitles = items.filter((i) => i.type === 'subtitle');
+  const folders = items.filter((i) => i.type === 'folder');
+  const meta = parseClientEntry(normalized, null, null);
+
+  return {
+    success: true,
+    path: normalized,
+    title: meta.displayName,
+    year: meta.year,
+    tmdbId: meta.tmdbId,
+    videos,
+    subtitles,
+    folders,
+  };
 }
 
 export async function searchMovieDirectory(query: string): Promise<DirectorySearchResponse> {
@@ -113,19 +432,60 @@ export async function searchMovieDirectory(query: string): Promise<DirectorySear
     return { success: true, query: trimmed, results: [], indexedCount: 0 };
   }
 
-  const url = `/api/directory/search?q=${encodeURIComponent(trimmed)}`;
-  const resp = await fetch(url);
-  const data = (await resp.json()) as DirectorySearchResponse;
+  // 1. Primary: First-party API
+  const apiData =
+    (await tryFetchJsonApi<DirectorySearchResponse>(
+      `/api/directory?action=search&q=${encodeURIComponent(trimmed)}`
+    )) ||
+    (await tryFetchJsonApi<DirectorySearchResponse>(
+      `/api/directory/search?q=${encodeURIComponent(trimmed)}`
+    ));
+  if (apiData) return apiData;
 
-  if (!resp.ok || !data.success) {
-    throw new Error(data.error || `Search failed (${resp.status})`);
+  // 2. Fallback: Build cached client search index via browser relay
+  let indexItems: DirectoryItem[] = [];
+  if (clientSearchIndexCache && clientSearchIndexCache.expiresAt > Date.now()) {
+    indexItems = clientSearchIndexCache.items;
+  } else {
+    const settled = await Promise.allSettled(
+      CLIENT_SEARCH_PATHS.map(async (entry) => {
+        const items = await fetchFsPlusItemsBrowserFallback(entry.path);
+        return items.map((item) => ({ ...item, category: entry.category }));
+      })
+    );
+    for (const r of settled) {
+      if (r.status === 'fulfilled') indexItems.push(...r.value);
+    }
+    if (indexItems.length > 0) {
+      clientSearchIndexCache = {
+        items: indexItems,
+        expiresAt: Date.now() + 15 * 60 * 1000,
+      };
+    }
   }
 
-  return data;
+  const terms = trimmed.toLowerCase().split(/\s+/).filter(Boolean);
+  const matches = indexItems
+    .filter((item) => {
+      const hay = `${item.displayName} ${item.name} ${item.category || ''}`.toLowerCase();
+      return terms.every((t) => hay.includes(t));
+    })
+    .slice(0, 80);
+
+  return {
+    success: true,
+    query: trimmed,
+    results: matches,
+    indexedCount: indexItems.length,
+  };
 }
 
 export function getSubtitleProxyUrl(subtitleHref: string): string {
-  return `/api/directory/subtitle?path=${encodeURIComponent(subtitleHref)}`;
+  // Only point to /api/directory?action=subtitle when the backend API is available
+  if (backendApiAvailable === false) {
+    return '';
+  }
+  return `/api/directory?action=subtitle&path=${encodeURIComponent(subtitleHref)}`;
 }
 
 export function directoryVideoToMovie(
@@ -165,12 +525,14 @@ export function directoryVideoToMovie(
   })();
 
   const qualityLabel = video.quality || (video.extension ? video.extension.toUpperCase() : 'HD');
+  const subtitleUrl = options?.subtitleHref ? getSubtitleProxyUrl(options.subtitleHref) : undefined;
 
   return {
     id: safeId,
     title: cleanTitle,
     description: `Direct stream from Plus.net.bd Movie Directory (${video.sizeFormatted || qualityLabel}).`,
-    thumbnail: '',
+    thumbnail: 'https://images.unsplash.com/photo-1594909122845-11baa439b7bf?q=80&w=1080&auto=format&fit=crop',
+    backdrop: 'https://images.unsplash.com/photo-1489599849927-2ee91cede3ba?q=80&w=1400&auto=format&fit=crop',
     videoUrl: video.directUrl || undefined,
     genre: genreFromPath,
     year,
@@ -178,7 +540,7 @@ export function directoryVideoToMovie(
     views: 0,
     isTv,
     tmdbId,
-    subtitleUrl: options?.subtitleHref ? getSubtitleProxyUrl(options.subtitleHref) : undefined,
+    subtitleUrl: subtitleUrl || undefined,
     directorySource: 'fs.plus.net.bd',
   };
 }

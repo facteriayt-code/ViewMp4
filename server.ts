@@ -2252,7 +2252,7 @@ Recommend exactly ONE great movie they would love. Provide response in format:
   }
 
   // 1. Browse any folder inside fs.plus.net.bd
-  apiRouter.get("/directory/browse", async (req, res) => {
+  const handleDirectoryBrowse = async (req: express.Request, res: express.Response) => {
     try {
       const rawPath = typeof req.query.path === "string" ? req.query.path : "/Movies/";
       const forceRefresh = req.query.refresh === "true";
@@ -2302,10 +2302,10 @@ Recommend exactly ONE great movie they would love. Provide response in format:
         error: "Could not reach fs.plus.net.bd right now. Please try again."
       });
     }
-  });
+  };
 
   // 2. Resolve a movie folder into playable video + subtitle files (1-click Play)
-  apiRouter.get("/directory/resolve", async (req, res) => {
+  const handleDirectoryResolve = async (req: express.Request, res: express.Response) => {
     try {
       const rawPath = typeof req.query.path === "string" ? req.query.path : "";
       const normalized = sanitizeDirectoryPath(rawPath.endsWith("/") ? rawPath : `${rawPath}/`);
@@ -2348,7 +2348,7 @@ Recommend exactly ONE great movie they would love. Provide response in format:
       console.error("[Directory Resolve] Error:", err.message);
       res.status(502).json({ success: false, error: "Failed to resolve folder contents." });
     }
-  });
+  };
 
   // 3. Fast Cached Search Index across recent Movies & TV-Series on fs.plus.net.bd
   const FS_PLUS_INDEX_PATHS: { path: string; category: string }[] = [
@@ -2410,7 +2410,7 @@ Recommend exactly ONE great movie they would love. Provide response in format:
     return directorySearchIndexPromise;
   }
 
-  apiRouter.get("/directory/search", async (req, res) => {
+  const handleDirectorySearch = async (req: express.Request, res: express.Response) => {
     try {
       const q = typeof req.query.q === "string" ? req.query.q.trim() : "";
       if (q.length < 2 || q.length > 100) {
@@ -2437,10 +2437,10 @@ Recommend exactly ONE great movie they would love. Provide response in format:
       console.error("[Directory Search] Error:", err.message);
       res.status(502).json({ success: false, error: "Directory search temporarily unavailable." });
     }
-  });
+  };
 
   // 4. Subtitle proxy (.srt -> WebVTT conversion for native HTML5 <video> captions)
-  apiRouter.get("/directory/subtitle", async (req, res) => {
+  const handleDirectorySubtitle = async (req: express.Request, res: express.Response) => {
     try {
       const rawPath = typeof req.query.path === "string" ? req.query.path : "";
       const normalized = sanitizeDirectoryPath(rawPath);
@@ -2490,7 +2490,23 @@ Recommend exactly ONE great movie they would love. Provide response in format:
       console.error("[Directory Subtitle] Error:", err.message);
       res.status(502).send("Could not load subtitle.");
     }
+  };
+
+  // Unified query-action endpoint (matches Vercel /api/directory.ts directly)
+  apiRouter.get("/directory", async (req, res) => {
+    const action = typeof req.query.action === "string" ? req.query.action.trim().toLowerCase() : "browse";
+    if (action === "browse") return handleDirectoryBrowse(req, res);
+    if (action === "resolve") return handleDirectoryResolve(req, res);
+    if (action === "search") return handleDirectorySearch(req, res);
+    if (action === "subtitle") return handleDirectorySubtitle(req, res);
+    return res.status(404).json({ success: false, error: "Unknown directory action." });
   });
+
+  // Path-based endpoints for backward compatibility
+  apiRouter.get("/directory/browse", handleDirectoryBrowse);
+  apiRouter.get("/directory/resolve", handleDirectoryResolve);
+  apiRouter.get("/directory/search", handleDirectorySearch);
+  apiRouter.get("/directory/subtitle", handleDirectorySubtitle);
 
   // Mount API Router
   app.use("/api", apiRouter);

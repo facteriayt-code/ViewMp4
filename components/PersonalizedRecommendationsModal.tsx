@@ -202,7 +202,7 @@ export const PersonalizedRecommendationsModal: React.FC<PersonalizedRecommendati
                   {/* Poster Thumbnail */}
                   <div className="relative w-20 sm:w-24 aspect-[2/3] shrink-0 rounded-lg overflow-hidden border border-white/10">
                     <img
-                      src={movie.thumbnail || movie.backdrop}
+                      src={movie.thumbnail || movie.poster || movie.backdrop || "https://images.unsplash.com/photo-1594909122845-11baa439b7bf?q=80&w=600&auto=format&fit=crop"}
                       alt={movie.title}
                       className="w-full h-full object-cover group-hover:scale-105 transition-transform duration-500"
                     />

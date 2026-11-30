@@ -153,7 +153,7 @@ export const RandomMovieSelectorModal: React.FC<RandomMovieSelectorModalProps> =
                 {/* Backdrop Image with gradient overlay */}
                 <div className="relative h-48 sm:h-56 w-full overflow-hidden">
                   <img
-                    src={currentMovie.backdrop || currentMovie.thumbnail}
+                    src={currentMovie.backdrop || currentMovie.thumbnail || currentMovie.poster || "https://images.unsplash.com/photo-1489599849927-2ee91cede3ba?q=80&w=1080&auto=format&fit=crop"}
                     alt={currentMovie.title}
                     className="w-full h-full object-cover group-hover:scale-105 transition-transform duration-700"
                   />
@@ -162,7 +162,7 @@ export const RandomMovieSelectorModal: React.FC<RandomMovieSelectorModalProps> =
                   {/* Floating Poster Overlay */}
                   <div className="absolute bottom-3 left-4 flex items-end space-x-3.5">
                     <img
-                      src={currentMovie.thumbnail || currentMovie.backdrop}
+                      src={currentMovie.thumbnail || currentMovie.poster || currentMovie.backdrop || "https://images.unsplash.com/photo-1594909122845-11baa439b7bf?q=80&w=600&auto=format&fit=crop"}
                       alt={currentMovie.title}
                       className="w-20 sm:w-24 aspect-[2/3] object-cover rounded-lg shadow-2xl border border-white/20 shrink-0"
                     />

@@ -152,7 +152,7 @@ export const LiveStreamChat: React.FC<LiveStreamChatProps> = ({
                 className={`flex items-start space-x-2.5 ${isSelf ? 'flex-row-reverse space-x-reverse' : ''}`}
               >
                 <img
-                  src={msg.senderAvatar}
+                  src={msg.senderAvatar || `https://ui-avatars.com/api/?name=${encodeURIComponent(msg.senderName || 'User')}&background=E50914&color=fff`}
                   alt={msg.senderName}
                   className="w-7 h-7 sm:w-8 sm:h-8 rounded-full object-cover border border-white/20 shrink-0 mt-0.5"
                 />

@@ -442,7 +442,7 @@ export const StreamingPlatformReplica: React.FC<StreamingPlatformReplicaProps> =
               {/* Fullscreen Backdrop */}
               <div className="absolute inset-0">
                 <img
-                  src={heroMovie.backdrop || heroMovie.thumbnail}
+                  src={heroMovie.backdrop || heroMovie.thumbnail || heroMovie.poster || "https://images.unsplash.com/photo-1489599849927-2ee91cede3ba?q=80&w=1400&auto=format&fit=crop"}
                   alt={heroMovie.title}
                   className="w-full h-full object-cover object-center scale-105 transform animate-fade-in"
                 />
@@ -582,7 +582,7 @@ export const StreamingPlatformReplica: React.FC<StreamingPlatformReplicaProps> =
                       {/* Movie Card - strictly uniform 2:3 aspect ratio */}
                       <div className="w-32 sm:w-36 md:w-44 aspect-[2/3] rounded-lg sm:rounded-xl overflow-hidden bg-zinc-900 border border-white/10 group-hover:border-white/40 shadow-2xl relative shrink-0">
                         <img
-                          src={movie.thumbnail || movie.poster || movie.backdrop}
+                          src={movie.thumbnail || movie.poster || movie.backdrop || "https://images.unsplash.com/photo-1594909122845-11baa439b7bf?q=80&w=1080&auto=format&fit=crop"}
                           alt={movie.title}
                           className="w-full h-full object-cover object-center group-hover:scale-105 transition-transform duration-300"
                           loading="lazy"
@@ -779,7 +779,7 @@ const MovieCard: React.FC<MovieCardProps> = ({
     >
       <div className="aspect-[2/3] relative overflow-hidden bg-black/60">
         <img
-          src={movie.thumbnail || movie.poster || movie.backdrop}
+          src={movie.thumbnail || movie.poster || movie.backdrop || "https://images.unsplash.com/photo-1594909122845-11baa439b7bf?q=80&w=1080&auto=format&fit=crop"}
           alt={movie.title}
           className="w-full h-full object-cover group-hover:scale-105 transition-transform duration-500"
           loading="lazy"

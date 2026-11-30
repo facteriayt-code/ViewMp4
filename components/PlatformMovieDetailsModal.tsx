@@ -157,7 +157,7 @@ export const PlatformMovieDetailsModal: React.FC<PlatformMovieDetailsModalProps>
             {/* Netflix Hero Banner Header: Compact & Perfectly Proportionate */}
             <div className="relative w-full h-56 sm:h-64 md:h-72 bg-black shrink-0 overflow-hidden">
               <img
-                src={movie.backdrop || movie.thumbnail}
+                src={movie.backdrop || movie.thumbnail || movie.poster || "https://images.unsplash.com/photo-1489599849927-2ee91cede3ba?q=80&w=1400&auto=format&fit=crop"}
                 alt={movie.title}
                 className="w-full h-full object-cover object-center"
               />
@@ -299,7 +299,7 @@ export const PlatformMovieDetailsModal: React.FC<PlatformMovieDetailsModalProps>
                           </span>
                           <div className="relative w-28 sm:w-36 aspect-video rounded-lg overflow-hidden shrink-0 bg-zinc-900">
                             <img
-                              src={ep.thumbnail}
+                              src={ep.thumbnail || movie.backdrop || movie.thumbnail || "https://images.unsplash.com/photo-1489599849927-2ee91cede3ba?q=80&w=600&auto=format&fit=crop"}
                               alt={ep.title}
                               className="w-full h-full object-cover group-hover:scale-105 transition duration-300"
                             />
@@ -343,7 +343,7 @@ export const PlatformMovieDetailsModal: React.FC<PlatformMovieDetailsModalProps>
                       >
                         <div className="relative aspect-[2/3] rounded-lg overflow-hidden bg-zinc-900 border border-white/10 shadow-md">
                           <img
-                            src={rec.thumbnail || rec.backdrop}
+                            src={rec.thumbnail || rec.poster || rec.backdrop || "https://images.unsplash.com/photo-1594909122845-11baa439b7bf?q=80&w=600&auto=format&fit=crop"}
                             alt={rec.title}
                             className="w-full h-full object-cover group-hover/rec:scale-105 transition duration-300"
                           />
@@ -393,7 +393,7 @@ export const PlatformMovieDetailsModal: React.FC<PlatformMovieDetailsModalProps>
             {/* Prime Hero Backdrop with Cyan Lighting */}
             <div className="relative w-full h-56 sm:h-64 md:h-72 bg-black shrink-0 overflow-hidden">
               <img
-                src={movie.backdrop || movie.thumbnail}
+                src={movie.backdrop || movie.thumbnail || movie.poster || "https://images.unsplash.com/photo-1489599849927-2ee91cede3ba?q=80&w=1400&auto=format&fit=crop"}
                 alt={movie.title}
                 className="w-full h-full object-cover object-center"
               />
@@ -494,7 +494,7 @@ export const PlatformMovieDetailsModal: React.FC<PlatformMovieDetailsModalProps>
                         className="flex p-3 rounded-lg bg-[#121c2d] hover:bg-[#19273f] border border-[#00a8e1]/20 transition cursor-pointer group"
                       >
                         <div className="relative w-28 aspect-video rounded overflow-hidden shrink-0 bg-black mr-3">
-                          <img src={ep.thumbnail} alt={ep.title} className="w-full h-full object-cover group-hover:scale-105 transition" />
+                          <img src={ep.thumbnail || movie.backdrop || movie.thumbnail || "https://images.unsplash.com/photo-1489599849927-2ee91cede3ba?q=80&w=600&auto=format&fit=crop"} alt={ep.title} className="w-full h-full object-cover group-hover:scale-105 transition" />
                           <div className="absolute inset-0 bg-black/40 flex items-center justify-center opacity-0 group-hover:opacity-100 transition">
                             <Play className="w-5 h-5 fill-white text-white" />
                           </div>
@@ -543,7 +543,7 @@ export const PlatformMovieDetailsModal: React.FC<PlatformMovieDetailsModalProps>
           <div ref={scrollContainerRef} className="overflow-y-auto flex-1 no-scrollbar overscroll-contain">
             <div className="relative w-full h-56 sm:h-64 md:h-72 bg-black shrink-0 overflow-hidden">
               <img
-                src={movie.backdrop || movie.thumbnail}
+                src={movie.backdrop || movie.thumbnail || movie.poster || "https://images.unsplash.com/photo-1489599849927-2ee91cede3ba?q=80&w=1400&auto=format&fit=crop"}
                 alt={movie.title}
                 className="w-full h-full object-cover object-center"
               />
@@ -626,7 +626,7 @@ export const PlatformMovieDetailsModal: React.FC<PlatformMovieDetailsModalProps>
                         className="flex p-3 rounded-xl bg-white/[0.04] hover:bg-white/[0.08] border border-white/10 transition cursor-pointer group"
                       >
                         <div className="relative w-28 aspect-video rounded-lg overflow-hidden shrink-0 bg-zinc-900 mr-3">
-                          <img src={ep.thumbnail} alt={ep.title} className="w-full h-full object-cover" />
+                          <img src={ep.thumbnail || movie.backdrop || movie.thumbnail || "https://images.unsplash.com/photo-1489599849927-2ee91cede3ba?q=80&w=600&auto=format&fit=crop"} alt={ep.title} className="w-full h-full object-cover" />
                           <div className="absolute inset-0 bg-black/40 flex items-center justify-center opacity-0 group-hover:opacity-100 transition">
                             <Play className="w-5 h-5 fill-white text-white" />
                           </div>
@@ -692,7 +692,7 @@ export const PlatformMovieDetailsModal: React.FC<PlatformMovieDetailsModalProps>
         <div ref={scrollContainerRef} className="overflow-y-auto flex-1 no-scrollbar overscroll-contain">
           <div className="relative w-full h-56 sm:h-64 md:h-72 bg-black shrink-0 overflow-hidden">
             <img
-              src={movie.backdrop || movie.thumbnail}
+              src={movie.backdrop || movie.thumbnail || movie.poster || "https://images.unsplash.com/photo-1489599849927-2ee91cede3ba?q=80&w=1400&auto=format&fit=crop"}
               alt={movie.title}
               className="w-full h-full object-cover object-center"
             />
@@ -778,7 +778,7 @@ export const PlatformMovieDetailsModal: React.FC<PlatformMovieDetailsModalProps>
                       className="flex items-center p-3 rounded-xl bg-white/[0.04] hover:bg-white/[0.1] border border-white/10 transition cursor-pointer group"
                     >
                       <div className="relative w-28 aspect-video rounded-lg overflow-hidden shrink-0 bg-zinc-900 mr-3">
-                        <img src={ep.thumbnail} alt={ep.title} className="w-full h-full object-cover" />
+                        <img src={ep.thumbnail || movie.backdrop || movie.thumbnail || "https://images.unsplash.com/photo-1489599849927-2ee91cede3ba?q=80&w=600&auto=format&fit=crop"} alt={ep.title} className="w-full h-full object-cover" />
                         <div className="absolute inset-0 bg-black/40 flex items-center justify-center opacity-0 group-hover:opacity-100 transition">
                           <Play className="w-5 h-5 fill-white text-white" />
                         </div>

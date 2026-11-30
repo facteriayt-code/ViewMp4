@@ -5,8 +5,8 @@
     "userName": "GeminiStream Community",
     "userAvatar": "https://ui-avatars.com/api/?name=GS&background=E50914&color=fff",
     "text": "👋 Welcome to the GeminiStream Live Community Chat! Connect, share stream recommendations, and talk movies. All chats auto-delete after 12 hours.",
-    "createdAt": 1795959399538,
-    "expiresAt": 1796002599538
+    "createdAt": 1796011074722,
+    "expiresAt": 1796054274722
   },
   {
     "id": "welcome-community-2",
@@ -14,7 +14,7 @@
     "userName": "Alex R. (Moderator)",
     "userAvatar": "https://images.unsplash.com/photo-1535713875002-d1d0cf377fde?w=100&fit=crop",
     "text": "🍿 What is everyone binging tonight? The 4K streaming servers are flying fast today!",
-    "createdAt": 1795961199538,
-    "expiresAt": 1796004399538
+    "createdAt": 1796012874722,
+    "expiresAt": 1796056074722
   }
 ]

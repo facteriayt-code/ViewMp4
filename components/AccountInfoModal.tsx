@@ -203,7 +203,7 @@ export const AccountInfoModal: React.FC<AccountInfoModalProps> = ({
                         className="relative w-20 aspect-[2/3] rounded-lg overflow-hidden bg-zinc-900 shrink-0 cursor-pointer shadow-md"
                       >
                         <img 
-                          src={movie.thumbnail || movie.backdrop} 
+                          src={movie.thumbnail || movie.poster || movie.backdrop || "https://images.unsplash.com/photo-1594909122845-11baa439b7bf?q=80&w=600&auto=format&fit=crop"} 
                           alt={movie.title}
                           className="w-full h-full object-cover group-hover:scale-105 transition duration-300"
                         />
@@ -300,7 +300,7 @@ export const AccountInfoModal: React.FC<AccountInfoModalProps> = ({
                         className="relative w-20 aspect-[2/3] rounded-lg overflow-hidden bg-zinc-900 shrink-0 cursor-pointer shadow-md"
                       >
                         <img 
-                          src={movie.thumbnail || movie.backdrop} 
+                          src={movie.thumbnail || movie.poster || movie.backdrop || "https://images.unsplash.com/photo-1594909122845-11baa439b7bf?q=80&w=600&auto=format&fit=crop"} 
                           alt={movie.title}
                           className="w-full h-full object-cover group-hover:scale-105 transition duration-300"
                         />
@@ -392,7 +392,7 @@ export const AccountInfoModal: React.FC<AccountInfoModalProps> = ({
                     >
                       <div className="relative w-24 aspect-video rounded-lg overflow-hidden bg-zinc-900 shrink-0">
                         <img 
-                          src={item.movie.backdrop || item.movie.thumbnail} 
+                          src={item.movie.backdrop || item.movie.thumbnail || item.movie.poster || "https://images.unsplash.com/photo-1489599849927-2ee91cede3ba?q=80&w=600&auto=format&fit=crop"} 
                           alt={item.movie.title}
                           className="w-full h-full object-cover"
                         />
@@ -444,7 +444,7 @@ export const AccountInfoModal: React.FC<AccountInfoModalProps> = ({
               {user ? (
                 <div className="flex items-center space-x-4 p-4 rounded-2xl bg-white/[0.04] border border-white/10">
                   <img
-                    src={user.avatar}
+                    src={user.avatar || `https://ui-avatars.com/api/?name=${encodeURIComponent(user.name || 'User')}&background=E50914&color=fff`}
                     alt={user.name}
                     className="w-16 h-16 rounded-full object-cover border-2 border-red-500/50 shadow-md"
                   />

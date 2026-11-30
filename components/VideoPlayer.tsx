@@ -1060,7 +1060,14 @@ const VideoPlayer: React.FC<VideoPlayerProps> = ({
           <video 
             ref={videoRef}
             key={`${activeServer.url}-${iframeKey}`}
-            src={activeServer.url && (activeServer.url.includes('.m3u8') || activeServer.url.includes('/stream') || activeServer.url.includes('/playlist')) ? undefined : activeServer.url}
+            src={
+              !activeServer.url ||
+              activeServer.url.includes('.m3u8') ||
+              activeServer.url.includes('/stream') ||
+              activeServer.url.includes('/playlist')
+                ? undefined
+                : activeServer.url
+            }
             controls
             autoPlay
             playsInline
@@ -1079,7 +1086,7 @@ const VideoPlayer: React.FC<VideoPlayerProps> = ({
             }}
             className="w-full h-full object-contain"
           >
-            {movie.subtitleUrl && (
+            {movie.subtitleUrl && movie.subtitleUrl.trim() !== '' && (
               <track
                 kind="subtitles"
                 label="English / Directory Subtitles"
@@ -1089,7 +1096,7 @@ const VideoPlayer: React.FC<VideoPlayerProps> = ({
               />
             )}
           </video>
-        ) : (
+        ) : activeServer.url ? (
           <iframe 
             key={`${activeServer.url}-${iframeKey}`}
             src={activeServer.url}
@@ -1107,7 +1114,7 @@ const VideoPlayer: React.FC<VideoPlayerProps> = ({
               setIsLoading(false);
             }}
           />
-        )}
+        ) : null}
       </main>
 
       {/* 4. SIMPLIFIED SLEEK BOTTOM BAR (Floating Overlay) */}

@@ -1,5 +1,5 @@
 // GeminiStream PWA High-Performance Service Worker
-const CACHE_NAME = 'geministream-v2';
+const CACHE_NAME = 'geministream-v3';
 const PRECACHE_ASSETS = [
   '/',
   '/index.html',
@@ -56,7 +56,8 @@ self.addEventListener('fetch', (event) => {
     url.origin.includes('streamrip.fun') ||
     url.origin.includes('autoembed.co') ||
     url.origin.includes('filmu.in') ||
-    url.origin.includes('codespecters.com')
+    url.origin.includes('codespecters.com') ||
+    url.origin.includes('fs.plus.net.bd')
   ) {
     return;
   }

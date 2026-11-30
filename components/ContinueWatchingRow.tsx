@@ -100,7 +100,7 @@ export const ContinueWatchingRow: React.FC<ContinueWatchingRowProps> = ({
               {/* Media Backdrop / Thumbnail (16:9 cinematic aspect) */}
               <div className="relative aspect-video w-full bg-zinc-950 overflow-hidden">
                 <img
-                  src={movie.backdrop || movie.thumbnail}
+                  src={movie.backdrop || movie.thumbnail || movie.poster || "https://images.unsplash.com/photo-1489599849927-2ee91cede3ba?q=80&w=1080&auto=format&fit=crop"}
                   alt={movie.title}
                   loading="lazy"
                   className="w-full h-full object-cover group-hover/card:scale-105 transition-transform duration-500"
