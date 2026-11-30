@@ -1,9 +1,9 @@
 import React, { useState } from 'react';
-import { Home, Search, Dices, Sparkles, Tv, User as UserIcon, Film, MessageSquare } from 'lucide-react';
+import { Home, Search, Dices, Sparkles, Tv, User as UserIcon, Film, MessageSquare, FolderOpen } from 'lucide-react';
 import { User } from '../types.ts';
 import { PlatformId } from '../services/platformCatalog.ts';
 
-export type BingrNavTab = 'home' | 'search' | 'random' | 'recommendations' | 'hubs' | 'account';
+export type BingrNavTab = 'home' | 'directory' | 'search' | 'random' | 'recommendations' | 'hubs' | 'account';
 
 interface BingrNavigationProps {
   activeTab: BingrNavTab;
@@ -13,6 +13,7 @@ interface BingrNavigationProps {
   onOpenRandom: () => void;
   onOpenRecommendations: () => void;
   onOpenAccount: () => void;
+  onOpenDirectory?: () => void;
   onOpenChat?: () => void;
   onOpenGoogleChat?: () => void;
   onSelectPlatform?: (platform: PlatformId) => void;
@@ -27,6 +28,7 @@ export const BingrNavigation: React.FC<BingrNavigationProps> = ({
   onOpenRandom,
   onOpenRecommendations,
   onOpenAccount,
+  onOpenDirectory,
   onOpenChat,
   onOpenGoogleChat,
   onSelectPlatform,
@@ -45,6 +47,20 @@ export const BingrNavigation: React.FC<BingrNavigationProps> = ({
         onGoHome();
       }
     },
+    ...(onOpenDirectory
+      ? [
+          {
+            id: 'directory' as BingrNavTab,
+            label: 'Movie Directory',
+            icon: FolderOpen,
+            badge: 'FTP',
+            onClick: () => {
+              onTabChange('directory');
+              onOpenDirectory();
+            }
+          }
+        ]
+      : []),
     {
       id: 'random' as BingrNavTab,
       label: 'Random Movie',
@@ -336,7 +352,7 @@ export const BingrNavigation: React.FC<BingrNavigationProps> = ({
                 <span className={`relative z-10 text-[10px] font-bold tracking-tight mt-0.5 leading-none transition-colors ${
                   isActive ? 'text-white font-black' : 'text-gray-400'
                 }`}>
-                  {item.id === 'random' ? 'Dice' : item.id === 'recommendations' ? 'For You' : item.label}
+                  {item.id === 'random' ? 'Dice' : item.id === 'recommendations' ? 'For You' : item.id === 'directory' ? 'Directory' : item.label}
                 </span>
               </button>
             );

@@ -1,5 +1,5 @@
 import React, { useState, useEffect, useRef } from 'react';
-import { Search, User as UserIcon, Plus, Film, LogOut, Crown, Database, X, Tv, ChevronDown, ShieldCheck, MessageSquare } from 'lucide-react';
+import { Search, User as UserIcon, Plus, Film, LogOut, Crown, Database, X, Tv, ChevronDown, ShieldCheck, MessageSquare, FolderOpen } from 'lucide-react';
 import { User, Movie } from '../types.ts';
 import { PlatformId } from '../services/platformCatalog.ts';
 import { SearchBoxResults } from './SearchBoxResults.tsx';
@@ -14,6 +14,9 @@ interface NavbarProps {
   onLogout: () => void;
   onSearch: (term: string) => void;
   onSelectPlatform?: (platform: PlatformId) => void;
+  onOpenDirectory?: () => void;
+  isDirectoryActive?: boolean;
+  onGoHome?: () => void;
   onAdBlockClick?: () => void;
   onChatClick?: () => void;
   onGoogleChatClick?: () => void;
@@ -32,6 +35,9 @@ const Navbar: React.FC<NavbarProps> = ({
   onLogout, 
   onSearch, 
   onSelectPlatform,
+  onOpenDirectory,
+  isDirectoryActive = false,
+  onGoHome,
   onAdBlockClick,
   onChatClick,
   onGoogleChatClick,
@@ -107,14 +113,30 @@ const Navbar: React.FC<NavbarProps> = ({
         : 'bg-gradient-to-b from-[#090b10]/95 via-[#090b10]/60 to-transparent'
     }`}>
       <div className="flex items-center space-x-2 sm:space-x-4 md:space-x-8 shrink-0">
-        <div className="flex items-center space-x-1.5 sm:space-x-2 cursor-pointer" onClick={() => handleClearSearch()}>
+        <div className="flex items-center space-x-1.5 sm:space-x-2 cursor-pointer" onClick={() => { handleClearSearch(); onGoHome?.(); }}>
            <Film className="w-6 h-6 sm:w-7 sm:h-7 md:w-8 md:h-8 text-red-600 fill-red-600 shrink-0" />
            <h1 className="font-royal text-red-600 font-extrabold text-sm sm:text-lg md:text-xl tracking-wider uppercase hidden xs:inline sm:block">GeminiStream</h1>
         </div>
         
         {/* Desktop Links */}
         <div className="hidden lg:flex items-center space-x-5 text-sm font-medium text-gray-200">
-          <button onClick={() => handleClearSearch()} className="hover:text-white transition font-bold">Home</button>
+          <button onClick={() => { handleClearSearch(); onGoHome?.(); }} className={`hover:text-white transition whitespace-nowrap ${!isDirectoryActive ? 'font-bold text-white' : 'text-gray-300'}`}>Home</button>
+
+          {onOpenDirectory && (
+            <button
+              type="button"
+              onClick={onOpenDirectory}
+              className={`flex items-center space-x-1.5 px-2.5 py-1 rounded-lg transition text-xs font-semibold whitespace-nowrap shrink-0 border ${
+                isDirectoryActive
+                  ? 'bg-red-600 text-white border-red-500'
+                  : 'bg-white/5 hover:bg-white/10 text-gray-200 hover:text-white border-white/10'
+              }`}
+              title="Browse & Stream Direct from fs.plus.net.bd Movie Directory"
+            >
+              <FolderOpen className="w-3.5 h-3.5 text-amber-400" />
+              <span>Movie Directory</span>
+            </button>
+          )}
           
           {/* Live Chat Button - Positioned right near Home */}
           {onChatClick && (

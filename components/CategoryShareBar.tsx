@@ -1,11 +1,12 @@
 import React, { useState } from 'react';
-import { Share2, Check, Flame, Star, Tv, Sparkles, Film, Compass, Trophy, Dices, Clapperboard } from 'lucide-react';
+import { Share2, Check, Flame, Star, Tv, Sparkles, Film, Compass, Trophy, Dices, Clapperboard, FolderOpen } from 'lucide-react';
 
 interface CategoryShareBarProps {
   onCategoryClick: (category: string) => void;
   activeCategory?: string;
   onOpenRandom?: () => void;
   onOpenRecommendations?: () => void;
+  onOpenDirectory?: () => void;
 }
 
 const CATEGORIES = [
@@ -24,7 +25,8 @@ const CategoryShareBar: React.FC<CategoryShareBarProps> = ({
   onCategoryClick, 
   activeCategory,
   onOpenRandom,
-  onOpenRecommendations
+  onOpenRecommendations,
+  onOpenDirectory
 }) => {
   const [copiedName, setCopiedName] = useState<string | null>(null);
 
@@ -73,6 +75,19 @@ const CategoryShareBar: React.FC<CategoryShareBarProps> = ({
           >
             <Sparkles className="w-3.5 h-3.5 text-amber-400" />
             <span className="tracking-tight whitespace-nowrap">For You</span>
+          </button>
+        )}
+
+        {/* Movie Directory (fs.plus.net.bd) Direct Server */}
+        {onOpenDirectory && (
+          <button
+            type="button"
+            onClick={onOpenDirectory}
+            className="flex items-center space-x-1.5 px-3 py-1.5 sm:py-2 rounded-full bg-emerald-500/15 hover:bg-emerald-500/30 border border-emerald-500/35 text-emerald-300 hover:text-white transition-all text-xs font-bold shrink-0 active:scale-95"
+            title="Browse & Stream Direct from fs.plus.net.bd Movie Directory"
+          >
+            <FolderOpen className="w-3.5 h-3.5 text-emerald-400" />
+            <span className="tracking-tight whitespace-nowrap">Movie Directory</span>
           </button>
         )}
         {CATEGORIES.map((cat) => {

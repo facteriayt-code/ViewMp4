@@ -917,18 +917,33 @@ export function getMovieStreamServers(movie: Movie, season: number = 1, episode:
   }
 
   // ============================================================
-  // SERVER 9: Direct User Upload / MP4 (if available)
+  // SERVER 9: Direct Movie Directory (fs.plus.net.bd) or User Upload / MP4
   // ============================================================
   if (movie.videoUrl && movie.videoUrl.startsWith('http')) {
-    servers.push({
-      id: 'direct-video',
-      name: 'Direct Video Stream',
-      badge: 'MP4 / UGC',
+    const isFsPlusDirect =
+      movie.directorySource === 'fs.plus.net.bd' ||
+      movie.videoUrl.startsWith('https://fs.plus.net.bd/');
+
+    const directServer: StreamServer = {
+      id: isFsPlusDirect ? 'fsplus-direct' : 'direct-video',
+      name: isFsPlusDirect ? 'Plus.net.bd Direct' : 'Direct Video Stream',
+      badge: isFsPlusDirect ? 'Direct FTP / Zero Ads' : 'MP4 / UGC',
       url: movie.videoUrl,
       type: 'video',
-      quality: 'Original MP4',
-      description: 'Zero ads, direct uploaded video stream'
-    });
+      quality: movie.rating || 'Original HD',
+      description: isFsPlusDirect
+        ? 'Direct HTTP range stream from fs.plus.net.bd with instant seeking & zero ads'
+        : 'Zero ads, direct uploaded video stream',
+      isHindi: isIndian,
+      language: isIndian ? 'Hindi' : 'Multi',
+      isTv: isSeries
+    };
+
+    if (isFsPlusDirect) {
+      servers.unshift(directServer);
+    } else {
+      servers.push(directServer);
+    }
   }
 
   // ============================================================

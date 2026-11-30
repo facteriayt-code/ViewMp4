@@ -45,6 +45,8 @@ export interface Movie {
   weeksInTop10?: number;
   anilistId?: number;
   anist_ids?: number;
+  subtitleUrl?: string;
+  directorySource?: string;
 }
 
 export interface UserUpload {

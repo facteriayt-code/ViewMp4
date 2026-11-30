@@ -644,16 +644,17 @@ const VideoPlayer: React.FC<VideoPlayerProps> = ({
             {isFullscreen ? <Minimize2 className="w-4 h-4" /> : <Maximize2 className="w-4 h-4" />}
           </button>
 
-          {/* StreamRip Direct / Download Button */}
+          {/* Direct File Download (for Directory streams) or StreamRip Download */}
           <a
-            href={getStreamRipUrl(movie, season, episode)}
+            href={activeServer.id === 'fsplus-direct' && activeServer.url ? activeServer.url : getStreamRipUrl(movie, season, episode)}
             target="_blank"
             rel="noopener noreferrer"
+            download={activeServer.id === 'fsplus-direct' ? true : undefined}
             className="flex items-center space-x-1.5 px-2.5 sm:px-3 py-1.5 rounded-full text-xs font-bold bg-amber-500/20 hover:bg-amber-500/35 border border-amber-500/40 text-amber-300 hover:text-white transition shadow-sm active:scale-95 shrink-0"
-            title={`Download or Open in StreamRip (${movie.title})`}
+            title={activeServer.id === 'fsplus-direct' ? `Direct Download (${movie.title})` : `Download or Open in StreamRip (${movie.title})`}
           >
             <Download className="w-3.5 h-3.5 text-amber-400" />
-            <span className="hidden sm:inline">StreamRip</span>
+            <span className="hidden sm:inline">{activeServer.id === 'fsplus-direct' ? 'Download' : 'StreamRip'}</span>
           </a>
         </div>
       </header>
@@ -1077,7 +1078,17 @@ const VideoPlayer: React.FC<VideoPlayerProps> = ({
               setIsLoading(true);
             }}
             className="w-full h-full object-contain"
-          />
+          >
+            {movie.subtitleUrl && (
+              <track
+                kind="subtitles"
+                label="English / Directory Subtitles"
+                srcLang="en"
+                src={movie.subtitleUrl}
+                default
+              />
+            )}
+          </video>
         ) : (
           <iframe 
             key={`${activeServer.url}-${iframeKey}`}

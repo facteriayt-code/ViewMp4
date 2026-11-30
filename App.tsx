@@ -43,6 +43,7 @@ import { CommunityChatModal } from './components/CommunityChatModal.tsx';
 import { CommunityChatWidget } from './components/CommunityChatWidget.tsx';
 import { OfflineIndicator } from './components/OfflineIndicator.tsx';
 import { PlatformTransitionOverlay, TransitionEntity } from './components/PlatformTransitionOverlay.tsx';
+import { MovieDirectoryView } from './components/MovieDirectoryView.tsx';
 
 const STORAGE_KEYS = {
   HISTORY: 'gemini_stream_history',
@@ -78,6 +79,7 @@ const App: React.FC = () => {
   const [showChatModal, setShowChatModal] = useState(false);
   const [chatTab, setChatTab] = useState<'community' | 'google'>('community');
   const [bingrActiveTab, setBingrActiveTab] = useState<BingrNavTab>('home');
+  const [showDirectory, setShowDirectory] = useState<boolean>(false);
   const [tmdbSpotlightMovies, setTmdbSpotlightMovies] = useState<Movie[]>(() => {
     try {
       const cached = localStorage.getItem('tmdb_popular_spotlight_v1');
@@ -723,6 +725,7 @@ const App: React.FC = () => {
 
   const handleBingrGoHome = () => {
     setBingrActiveTab('home');
+    setShowDirectory(false);
     if (activePlatform) {
       handleExitPlatform();
     }
@@ -730,8 +733,24 @@ const App: React.FC = () => {
     window.scrollTo({ top: 0, behavior: 'smooth' });
   };
 
+  const handleOpenDirectory = () => {
+    if (activePlatform) {
+      setActivePlatform(null);
+      try {
+        const url = new URL(window.location.href);
+        url.searchParams.delete('platform');
+        window.history.replaceState({}, '', url.toString());
+      } catch {}
+    }
+    setSearchTerm('');
+    setShowDirectory(true);
+    setBingrActiveTab('directory');
+    window.scrollTo({ top: 0, behavior: 'smooth' });
+  };
+
   const handleBingrOpenSearch = () => {
     setBingrActiveTab('search');
+    setShowDirectory(false);
     if (activePlatform) {
       handleExitPlatform();
     }
@@ -769,6 +788,7 @@ const App: React.FC = () => {
         onOpenRandom={handleBingrOpenRandom}
         onOpenRecommendations={handleBingrOpenRecommendations}
         onOpenAccount={handleBingrOpenAccount}
+        onOpenDirectory={handleOpenDirectory}
         onOpenChat={() => {
           setChatTab('community');
           setShowChatModal(true);
@@ -777,7 +797,10 @@ const App: React.FC = () => {
           setChatTab('google');
           setShowChatModal(true);
         }}
-        onSelectPlatform={handleSelectPlatform}
+        onSelectPlatform={(pid) => {
+          setShowDirectory(false);
+          handleSelectPlatform(pid);
+        }}
         onGoHome={handleBingrGoHome}
       />
       
@@ -848,8 +871,19 @@ const App: React.FC = () => {
               setChatTab('google');
               setShowChatModal(true);
             }}
-            onSearch={setSearchTerm}
-            onSelectPlatform={handleSelectPlatform}
+            onSearch={(term) => {
+              setSearchTerm(term);
+              if (term.trim().length > 0 && showDirectory) {
+                setShowDirectory(false);
+              }
+            }}
+            onSelectPlatform={(pid) => {
+              setShowDirectory(false);
+              handleSelectPlatform(pid);
+            }}
+            onOpenDirectory={handleOpenDirectory}
+            isDirectoryActive={showDirectory}
+            onGoHome={handleBingrGoHome}
             onAdBlockClick={() => setShowAdGuardModal(true)}
             searchTerm={searchTerm}
             catalogMovies={movies}
@@ -874,6 +908,11 @@ const App: React.FC = () => {
                 onSelectQuery={setSearchTerm}
               />
             </div>
+          ) : showDirectory ? (
+            <MovieDirectoryView
+              onPlay={handlePlay}
+              onBackHome={handleBingrGoHome}
+            />
           ) : (
             <>
               <Hero 
@@ -891,6 +930,7 @@ const App: React.FC = () => {
                 activeCategory={activeCategory} 
                 onOpenRandom={() => setShowRandomModal(true)}
                 onOpenRecommendations={() => setShowRecommendationsModal(true)}
+                onOpenDirectory={handleOpenDirectory}
               />
 
               <div className="relative z-20 space-y-4">
