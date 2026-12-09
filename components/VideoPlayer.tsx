@@ -1,9 +1,9 @@
 import React, { useState, useEffect, useRef, useMemo } from 'react';
 import { 
-  ArrowLeft, ShieldCheck, Film, Sparkles, Tv, Play, ChevronLeft, ChevronRight, Layers,
+  ArrowLeft, ShieldCheck, Film, Sparkles, Tv, Play, Pause, ChevronLeft, ChevronRight, Layers,
   AlertTriangle, RefreshCw, X, Check, MessageSquare, Maximize2, Minimize2, ChevronDown,
-  Globe, Radio, CheckCircle2, Info, ExternalLink, Headphones, Settings, Volume2, Download,
-  Copy, HardDrive, VolumeX, Wrench, Smartphone, Search, Loader2, FolderOpen
+  Globe, Radio, CheckCircle2, Info, ExternalLink, Headphones, Settings, Volume2, Volume1, Download,
+  Copy, HardDrive, VolumeX, Wrench, Smartphone, Search, Loader2, FolderOpen, Captions, PictureInPicture2, Gauge
 } from 'lucide-react';
 import { Movie } from '../types.ts';
 import { incrementMovieView } from '../services/storageService.ts';
@@ -118,6 +118,21 @@ const VideoPlayer: React.FC<VideoPlayerProps> = ({
   const isIndian = useMemo(() => isIndianContent(movie), [movie]);
   const [serverCategoryTab, setServerCategoryTab] = useState<'all' | 'hindi' | 'global'>('all');
 
+  // Custom Theater HTML5 Player State (matches reference layout — zero overlapping controls)
+  const [isPlaying, setIsPlaying] = useState<boolean>(false);
+  const [currentTime, setCurrentTime] = useState<number>(0);
+  const [duration, setDuration] = useState<number>(0);
+  const [bufferedEnd, setBufferedEnd] = useState<number>(0);
+  const [volume, setVolume] = useState<number>(1);
+  const [isMuted, setIsMuted] = useState<boolean>(false);
+  const [playbackRate, setPlaybackRate] = useState<number>(1);
+  const [subtitlesEnabled, setSubtitlesEnabled] = useState<boolean>(true);
+  const [showSettingsMenu, setShowSettingsMenu] = useState<boolean>(false);
+  const [isScrubbing, setIsScrubbing] = useState<boolean>(false);
+  const [hoverProgress, setHoverProgress] = useState<{ percent: number; time: number } | null>(null);
+  const [skipFeedback, setSkipFeedback] = useState<'back' | 'forward' | null>(null);
+  const progressBarRef = useRef<HTMLDivElement | null>(null);
+
   const controlsTimeoutRef = useRef<NodeJS.Timeout | null>(null);
 
   // Reset auto-hide controls timer
@@ -125,11 +140,19 @@ const VideoPlayer: React.FC<VideoPlayerProps> = ({
     setControlsVisible(true);
     if (controlsTimeoutRef.current) clearTimeout(controlsTimeoutRef.current);
     controlsTimeoutRef.current = setTimeout(() => {
-      // Auto-hide controls only when no modal is open
-      if (!showServerModal && !showEpisodesModal && !showReportModal && !showAdGuardModal) {
+      // Keep controls visible if paused, scrubbing, or any modal/menu is open
+      if (
+        !showServerModal &&
+        !showEpisodesModal &&
+        !showReportModal &&
+        !showAdGuardModal &&
+        !showVercelConfigModal &&
+        !showSettingsMenu &&
+        !isScrubbing
+      ) {
         setControlsVisible(false);
       }
-    }, 4500);
+    }, 3600);
   };
 
   useEffect(() => {
@@ -137,7 +160,7 @@ const VideoPlayer: React.FC<VideoPlayerProps> = ({
     return () => {
       if (controlsTimeoutRef.current) clearTimeout(controlsTimeoutRef.current);
     };
-  }, [showServerModal, showEpisodesModal, showReportModal, showAdGuardModal]);
+  }, [showServerModal, showEpisodesModal, showReportModal, showAdGuardModal, showVercelConfigModal, showSettingsMenu, isScrubbing]);
 
   // Clean up any legacy popup blocking keys to avoid browser issues
   useEffect(() => {
@@ -775,14 +798,172 @@ const VideoPlayer: React.FC<VideoPlayerProps> = ({
     }
   };
 
-  // Keyboard controls (Esc to close, F to fullscreen, N for next server)
+  const formatPlayerTime = (seconds: number): string => {
+    if (!Number.isFinite(seconds) || seconds < 0) return '00:00';
+    const total = Math.floor(seconds);
+    const hrs = Math.floor(total / 3600);
+    const mins = Math.floor((total % 3600) / 60);
+    const secs = total % 60;
+    const pad = (n: number) => String(n).padStart(2, '0');
+    return hrs > 0 ? `${hrs}:${pad(mins)}:${pad(secs)}` : `${pad(mins)}:${pad(secs)}`;
+  };
+
+  // Reset playback timeline metrics when source changes
+  useEffect(() => {
+    setCurrentTime(0);
+    setDuration(0);
+    setBufferedEnd(0);
+    setIsPlaying(false);
+    setShowSettingsMenu(false);
+  }, [resolvedVideoUrl, activeServerId]);
+
+  const togglePlayPause = () => {
+    const vid = videoRef.current;
+    if (!vid) return;
+    resetControlsTimer();
+    if (vid.paused) {
+      vid.play().catch(() => {});
+    } else {
+      vid.pause();
+    }
+  };
+
+  const seekBy = (delta: number) => {
+    const vid = videoRef.current;
+    if (!vid) return;
+    resetControlsTimer();
+    const maxTime = Number.isFinite(vid.duration) && vid.duration > 0 ? vid.duration : Infinity;
+    const target = Math.max(0, Math.min(maxTime, vid.currentTime + delta));
+    vid.currentTime = target;
+    setCurrentTime(target);
+    setSkipFeedback(delta < 0 ? 'back' : 'forward');
+    setTimeout(() => setSkipFeedback(null), 550);
+  };
+
+  const seekToClientX = (clientX: number) => {
+    const bar = progressBarRef.current;
+    const vid = videoRef.current;
+    if (!bar || !vid || !Number.isFinite(vid.duration) || vid.duration <= 0) return;
+    const rect = bar.getBoundingClientRect();
+    const ratio = Math.max(0, Math.min(1, (clientX - rect.left) / rect.width));
+    const target = ratio * vid.duration;
+    vid.currentTime = target;
+    setCurrentTime(target);
+  };
+
+  const toggleMute = () => {
+    const vid = videoRef.current;
+    if (!vid) return;
+    resetControlsTimer();
+    if (vid.muted || vid.volume === 0) {
+      vid.muted = false;
+      if (vid.volume === 0) vid.volume = 0.8;
+      setIsMuted(false);
+      setVolume(vid.volume);
+    } else {
+      vid.muted = true;
+      setIsMuted(true);
+    }
+  };
+
+  const handleVolumeChange = (nextVol: number) => {
+    const vid = videoRef.current;
+    if (!vid) return;
+    const clamped = Math.max(0, Math.min(1, nextVol));
+    vid.volume = clamped;
+    vid.muted = clamped === 0;
+    setVolume(clamped);
+    setIsMuted(clamped === 0);
+  };
+
+  const handlePlaybackRateChange = (rate: number) => {
+    const vid = videoRef.current;
+    if (vid) vid.playbackRate = rate;
+    setPlaybackRate(rate);
+  };
+
+  const toggleSubtitles = () => {
+    const vid = videoRef.current;
+    const next = !subtitlesEnabled;
+    setSubtitlesEnabled(next);
+    if (vid && vid.textTracks && vid.textTracks.length > 0) {
+      for (let i = 0; i < vid.textTracks.length; i++) {
+        vid.textTracks[i].mode = next ? 'showing' : 'hidden';
+      }
+    }
+    setFailoverNotice(next ? 'Subtitles On' : 'Subtitles Off');
+    setTimeout(() => setFailoverNotice(null), 1800);
+  };
+
+  const togglePictureInPicture = async () => {
+    const vid = videoRef.current as (HTMLVideoElement & { requestPictureInPicture?: () => Promise<any> }) | null;
+    const doc = document as Document & {
+      pictureInPictureElement?: Element | null;
+      exitPictureInPicture?: () => Promise<void>;
+    };
+    if (!vid) return;
+    try {
+      if (doc.pictureInPictureElement && doc.exitPictureInPicture) {
+        await doc.exitPictureInPicture();
+      } else if (vid.requestPictureInPicture) {
+        await vid.requestPictureInPicture();
+      }
+    } catch {
+      // PiP not supported or blocked
+    }
+  };
+
+  // Drag-scrubbing listeners on window while pointer is held on progress bar
+  useEffect(() => {
+    if (!isScrubbing) return;
+    const onMove = (e: MouseEvent | TouchEvent) => {
+      const clientX = 'touches' in e ? e.touches[0]?.clientX : e.clientX;
+      if (typeof clientX === 'number') seekToClientX(clientX);
+    };
+    const onUp = () => setIsScrubbing(false);
+    window.addEventListener('mousemove', onMove);
+    window.addEventListener('mouseup', onUp);
+    window.addEventListener('touchmove', onMove, { passive: true });
+    window.addEventListener('touchend', onUp);
+    return () => {
+      window.removeEventListener('mousemove', onMove);
+      window.removeEventListener('mouseup', onUp);
+      window.removeEventListener('touchmove', onMove);
+      window.removeEventListener('touchend', onUp);
+    };
+  }, [isScrubbing]);
+
+  // Keyboard controls (Space/K play-pause, Left/Right seek 10s, M mute, C captions, F fullscreen, N next server, Esc close)
   useEffect(() => {
     const handleKeyDown = (e: KeyboardEvent) => {
+      const target = e.target as HTMLElement | null;
+      if (target && (target.tagName === 'INPUT' || target.tagName === 'TEXTAREA' || target.isContentEditable)) {
+        return;
+      }
       resetControlsTimer();
       if (e.key === 'Escape') {
-        if (!document.fullscreenElement) {
+        if (showSettingsMenu) {
+          setShowSettingsMenu(false);
+        } else if (showServerModal) {
+          setShowServerModal(false);
+        } else if (showEpisodesModal) {
+          setShowEpisodesModal(false);
+        } else if (!document.fullscreenElement) {
           onClose();
         }
+      } else if ((e.key === ' ' || e.key === 'k' || e.key === 'K') && activeServer.type === 'video') {
+        e.preventDefault();
+        togglePlayPause();
+      } else if ((e.key === 'ArrowLeft' || e.key === 'j' || e.key === 'J') && activeServer.type === 'video') {
+        e.preventDefault();
+        seekBy(-10);
+      } else if ((e.key === 'ArrowRight' || e.key === 'l' || e.key === 'L') && activeServer.type === 'video') {
+        e.preventDefault();
+        seekBy(10);
+      } else if ((e.key === 'm' || e.key === 'M') && activeServer.type === 'video') {
+        toggleMute();
+      } else if ((e.key === 'c' || e.key === 'C') && activeServer.type === 'video') {
+        toggleSubtitles();
       } else if (e.key === 'f' || e.key === 'F') {
         toggleFullscreen();
       } else if (e.key === 'n' || e.key === 'N') {
@@ -791,7 +972,7 @@ const VideoPlayer: React.FC<VideoPlayerProps> = ({
     };
     window.addEventListener('keydown', handleKeyDown);
     return () => window.removeEventListener('keydown', handleKeyDown);
-  }, [onClose, activeServerIndex, servers]);
+  }, [onClose, activeServerIndex, servers, activeServer.type, showSettingsMenu, showServerModal, showEpisodesModal, subtitlesEnabled]);
 
   const handlePrevEpisode = () => {
     if (episode > 1) {
@@ -808,6 +989,15 @@ const VideoPlayer: React.FC<VideoPlayerProps> = ({
 
   // Modals visibility check
   const anyModalOpen = showServerModal || showEpisodesModal || showReportModal || showAdGuardModal || showVercelConfigModal;
+  const isCustomTheaterVideo = activeServer.type === 'video' && Boolean(resolvedVideoUrl);
+  const showOverlayControls = controlsVisible || anyModalOpen || showSettingsMenu || (isCustomTheaterVideo && (!isPlaying || isLoading));
+  const progressPercent = duration > 0 && Number.isFinite(duration) ? Math.min(100, (currentTime / duration) * 100) : 0;
+  const bufferedPercent = duration > 0 && Number.isFinite(duration) ? Math.min(100, (bufferedEnd / duration) * 100) : 0;
+  const hasSubtitles = Boolean((activeServer.subtitleUrl || movie.subtitleUrl || '').trim());
+  const rawDownloadUrl =
+    activeServer.id === 'fsplus-direct'
+      ? (activeServer.rawDirectUrl || activeServer.url || getStreamRipUrl(movie, season, episode))
+      : getStreamRipUrl(movie, season, episode);
 
   return (
     <div 
@@ -825,181 +1015,66 @@ const VideoPlayer: React.FC<VideoPlayerProps> = ({
         </div>
       )}
 
-      {/* 1. SIMPLIFIED SLEEK TOP HEADER (Floating Overlay) */}
-      <header 
-        className={`absolute top-0 left-0 right-0 z-40 bg-gradient-to-b from-black/95 via-black/85 to-transparent px-3 sm:px-6 py-2.5 sm:py-3 flex items-center justify-between gap-2 sm:gap-4 transition-all duration-300 backdrop-blur-sm ${
-          controlsVisible || anyModalOpen ? 'opacity-100 translate-y-0' : 'opacity-0 -translate-y-4 pointer-events-none'
+      {/* 1. MINIMAL THEATER TOP OVERLAY (Unobstructed — matches clean reference layout) */}
+      <header
+        className={`absolute top-0 left-0 right-0 z-40 pointer-events-none px-4 sm:px-6 pt-3 sm:pt-5 pb-10 bg-gradient-to-b from-black/75 via-black/30 to-transparent flex items-start justify-between gap-3 transition-opacity duration-200 ${
+          showOverlayControls ? 'opacity-100' : 'opacity-0'
         }`}
       >
-        {/* Left: Back Button & Movie Metadata */}
-        <div className="flex items-center space-x-2.5 sm:space-x-3.5 min-w-0">
-          <button 
-            type="button"
-            onClick={onClose} 
-            className="flex items-center space-x-1.5 bg-white/10 hover:bg-red-600 text-white font-bold px-3 py-1.5 rounded-full text-xs sm:text-sm transition-all active:scale-95 shadow-lg shrink-0 border border-white/10 hover:border-red-500"
-            title="Return to library (Esc)"
-          >
-            <ArrowLeft className="w-4 h-4" />
-            <span className="hidden xs:inline">Back</span>
-          </button>
+        {/* Top-Left: Quiet server & episode access (only shown for iframe embeds or checking state; direct video keeps top-left ultra-clean) */}
+        <div className={`flex items-center gap-2 min-w-0 ${showOverlayControls ? 'pointer-events-auto' : 'pointer-events-none'}`}>
+          {!isCustomTheaterVideo && (
+            <>
+              <button
+                type="button"
+                onClick={() => setShowServerModal(true)}
+                className="min-h-[40px] px-3 py-1.5 rounded-lg bg-black/65 hover:bg-white/15 text-white/90 hover:text-white text-xs font-medium backdrop-blur-md border border-white/10 transition flex items-center gap-2 whitespace-nowrap shrink-0"
+                title="Switch Streaming Server"
+              >
+                <Layers className="w-4 h-4 text-white/80 shrink-0" />
+                <span className="truncate max-w-[140px] sm:max-w-[200px]">{activeServer.name}</span>
+                <ChevronDown className="w-3.5 h-3.5 text-white/60 shrink-0" />
+              </button>
 
-          <div className="min-w-0">
-            <div className="flex items-center space-x-2">
-              <h1 className="text-xs sm:text-base font-black text-white tracking-tight uppercase truncate max-w-[120px] xs:max-w-[190px] sm:max-w-xs md:max-w-md">
-                {movie.title}
-              </h1>
               {isSeries && (
-                <span className="text-[10px] font-mono font-bold px-1.5 py-0.5 rounded bg-purple-600/30 text-purple-300 border border-purple-500/40 shrink-0">
-                  S{season}:E{episode}
-                </span>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setForceSeriesMode(true);
+                    setShowEpisodesModal(true);
+                  }}
+                  className="min-h-[40px] px-3 py-1.5 rounded-lg bg-black/65 hover:bg-white/15 text-white/90 hover:text-white text-xs font-medium backdrop-blur-md border border-white/10 transition flex items-center gap-1.5 whitespace-nowrap shrink-0 tabular-nums"
+                  title="Select Season & Episode"
+                >
+                  <Tv className="w-4 h-4 text-white/80 shrink-0" />
+                  <span>S{season} · E{episode}</span>
+                </button>
               )}
-            </div>
-            <div className="flex items-center space-x-1.5 text-[10px] sm:text-xs text-gray-400 font-medium truncate">
-              {movie.year && <span>{movie.year}</span>}
-              {movie.year && movie.genre && <span>•</span>}
-              <span className="truncate max-w-[100px] xs:max-w-[150px]">{movie.genre}</span>
-              <span>•</span>
-              <span className="text-emerald-400 font-bold">{activeServer.quality}</span>
-            </div>
-          </div>
+
+              <button
+                type="button"
+                onClick={() => setShowSettingsMenu((prev) => !prev)}
+                className="min-w-[40px] min-h-[40px] rounded-lg bg-black/65 hover:bg-white/15 text-white/90 hover:text-white backdrop-blur-md border border-white/10 transition flex items-center justify-center shrink-0"
+                title="Player Options (Download, Chat, Report)"
+              >
+                <Settings className="w-4 h-4" />
+              </button>
+            </>
+          )}
         </div>
 
-        {/* Right: Clean Consolidated Controls (Direct HD Quick-Switch, Server Picker, Episodes, Fullscreen) */}
-        <div className="flex items-center space-x-1.5 sm:space-x-2 shrink-0">
-          {/* 1-Click Direct HD Quick Switch when auto-matched on Plus.net.bd */}
-          {directoryMatch?.found && activeServer.id !== 'fsplus-direct' && (
-            <button
-              type="button"
-              onClick={() => handleSelectServer('fsplus-direct')}
-              className="flex items-center space-x-1.5 px-2.5 sm:px-3 py-1.5 rounded-full text-xs font-black bg-emerald-500/20 hover:bg-emerald-500/35 text-emerald-300 hover:text-white border border-emerald-500/50 transition shadow-md active:scale-95 shrink-0"
-              title="Switch to ad-free direct stream from Plus.net.bd"
-            >
-              <HardDrive className="w-3.5 h-3.5 text-emerald-400" />
-              <span className="hidden md:inline">Plus Direct HD</span>
-              <span className="md:hidden">Direct</span>
-            </button>
-          )}
-
-          {/* Main Server Selector Dropdown Button */}
-          <button
-            type="button"
-            onClick={() => setShowServerModal(true)}
-            className="flex items-center space-x-1.5 sm:space-x-2 px-2.5 sm:px-3.5 py-1.5 rounded-full text-xs font-bold bg-zinc-900/90 hover:bg-zinc-800 text-white border border-white/20 transition-all shadow-md active:scale-95 group"
-            title="Choose stream server (Hindi / Global)"
-          >
-            <span className="flex items-center space-x-1">
-              <span className="w-2 h-2 rounded-full bg-emerald-400 animate-pulse" />
-              <span className="text-[11px] sm:text-xs font-black text-amber-400">
-                {activeServer.isDirectDirectory ? '⚡ Direct' : activeServer.isHindi ? '🇮🇳 Hindi' : '🌐 Multi'}:
-              </span>
-            </span>
-            <span className="truncate max-w-[90px] xs:max-w-[130px] sm:max-w-[180px] text-gray-100 font-extrabold text-[11px] sm:text-xs">
-              {activeServer.name}
-            </span>
-            <ChevronDown className="w-3.5 h-3.5 text-gray-400 group-hover:text-white transition shrink-0" />
-          </button>
-
-          {/* TV Series Episode Navigator (Directly on header, eliminating bulky sub-bars!) */}
-          {isSeries && (
-            <div className="flex items-center bg-zinc-900/90 border border-purple-500/30 rounded-full p-0.5 shadow-sm">
-              <button
-                type="button"
-                onClick={handlePrevEpisode}
-                disabled={season === 1 && episode === 1}
-                className="p-1 hover:bg-white/10 disabled:opacity-30 disabled:pointer-events-none rounded-full transition text-gray-300 hover:text-white"
-                title="Previous Episode"
-              >
-                <ChevronLeft className="w-3.5 h-3.5" />
-              </button>
-              <button
-                type="button"
-                onClick={() => {
-                  setForceSeriesMode(true);
-                  setShowEpisodesModal(true);
-                }}
-                className="px-2 py-0.5 text-[11px] sm:text-xs font-black text-purple-300 hover:text-white flex items-center space-x-1 transition"
-                title="Open Episode Grid"
-              >
-                <Tv className="w-3 h-3 text-purple-400" />
-                <span>S{season}:E{episode}</span>
-              </button>
-              <button
-                type="button"
-                onClick={handleNextEpisode}
-                className="p-1 hover:bg-white/10 rounded-full transition text-gray-300 hover:text-white"
-                title="Next Episode"
-              >
-                <ChevronRight className="w-3.5 h-3.5" />
-              </button>
-            </div>
-          )}
-
-          {/* Audio Language Selector (for 8Stream Multi-Audio VIP) */}
-          {activeServer.id === 'streamapi-hls' && audioTracks.length > 0 && (
-            <div className="relative">
-              <button
-                type="button"
-                onClick={() => setShowAudioMenu(!showAudioMenu)}
-                className="flex items-center space-x-1.5 px-2.5 sm:px-3 py-1.5 rounded-full text-xs font-black bg-purple-600/30 hover:bg-purple-600/50 text-purple-200 border border-purple-500/40 transition shadow-sm active:scale-95"
-                title="Select Audio Track (Hindi, English, etc.)"
-              >
-                <Headphones className="w-3.5 h-3.5 text-purple-300" />
-                <span className="text-[11px] sm:text-xs">Audio: {selectedAudioLang}</span>
-                <ChevronDown className="w-3 h-3 text-purple-300" />
-              </button>
-
-              {showAudioMenu && (
-                <div className="absolute top-full right-0 mt-2 w-48 bg-zinc-900 border border-white/20 rounded-2xl shadow-2xl p-1.5 z-[100] flex flex-col space-y-1">
-                  <span className="text-[10px] font-bold text-gray-400 px-2 py-1 uppercase tracking-wider">Audio Tracks</span>
-                  {audioTracks.map((t) => (
-                    <button
-                      key={t.id || t.title}
-                      type="button"
-                      onClick={() => handleSelectAudioLang(t)}
-                      className={`w-full text-left px-3 py-1.5 rounded-xl text-xs font-bold transition flex items-center justify-between ${
-                        selectedAudioLang.toLowerCase() === t.title.toLowerCase()
-                          ? 'bg-purple-600 text-white'
-                          : 'hover:bg-white/10 text-gray-200'
-                      }`}
-                    >
-                      <span>{t.title}</span>
-                      {selectedAudioLang.toLowerCase() === t.title.toLowerCase() && (
-                        <Check className="w-3.5 h-3.5" />
-                      )}
-                    </button>
-                  ))}
-                </div>
-              )}
-            </div>
-          )}
-
-          {/* Fullscreen Button */}
-          <button
-            type="button"
-            onClick={toggleFullscreen}
-            className="p-1.5 hover:bg-white/15 rounded-full text-gray-300 hover:text-white transition active:scale-95 border border-white/10"
-            title={isFullscreen ? 'Exit Fullscreen (F)' : 'Fullscreen (F)'}
-          >
-            {isFullscreen ? <Minimize2 className="w-4 h-4" /> : <Maximize2 className="w-4 h-4" />}
-          </button>
-
-          {/* Direct File Download (always uses raw direct file URL) or StreamRip Download */}
-          <a
-            href={
-              activeServer.id === 'fsplus-direct'
-                ? (activeServer.rawDirectUrl || activeServer.url || getStreamRipUrl(movie, season, episode))
-                : getStreamRipUrl(movie, season, episode)
-            }
-            target="_blank"
-            rel="noopener noreferrer"
-            download={activeServer.id === 'fsplus-direct' ? true : undefined}
-            className="flex items-center space-x-1.5 px-2.5 sm:px-3 py-1.5 rounded-full text-xs font-bold bg-amber-500/20 hover:bg-amber-500/35 border border-amber-500/40 text-amber-300 hover:text-white transition shadow-sm active:scale-95 shrink-0"
-            title={activeServer.id === 'fsplus-direct' ? `Direct Download (${movie.title})` : `Download or Open in StreamRip (${movie.title})`}
-          >
-            <Download className="w-3.5 h-3.5 text-amber-400" />
-            <span className="hidden sm:inline">{activeServer.id === 'fsplus-direct' ? 'Download' : 'StreamRip'}</span>
-          </a>
-        </div>
+        {/* Top-Right: Crisp Minimal Close (×) Button exactly like reference screenshot */}
+        <button
+          type="button"
+          onClick={onClose}
+          className={`min-w-[44px] min-h-[44px] flex items-center justify-center text-white/85 hover:text-white rounded-full hover:bg-white/10 transition-colors active:scale-95 shrink-0 ${
+            showOverlayControls ? 'pointer-events-auto' : 'pointer-events-none'
+          }`}
+          title="Close Player (Esc)"
+          aria-label="Close Player"
+        >
+          <X className="w-7 h-7 stroke-[1.75]" />
+        </button>
       </header>
 
       {/* 2. SERVER SELECTION MODAL / DRAWER (Dedicated Hindi & Global Categories) */}
@@ -1479,8 +1554,8 @@ const VideoPlayer: React.FC<VideoPlayerProps> = ({
 
       {/* 3. MAIN VIDEO STREAMING CANVAS AREA (Full Bleed Viewport) */}
       <main className="absolute inset-0 w-full h-full bg-black flex items-center justify-center overflow-hidden z-10">
-        {/* Non-blocking Loading Banner */}
-        {isLoading && (
+        {/* Non-blocking Loading Banner (iframe embeds only) */}
+        {isLoading && !isCustomTheaterVideo && !(activeServer.id === 'fsplus-direct' && !resolvedVideoUrl) && (
           <div className="absolute top-4 left-1/2 -translate-x-1/2 z-20 pointer-events-none bg-black/80 backdrop-blur-md px-4 py-1.5 rounded-full border border-white/15 flex items-center space-x-2 text-xs font-bold text-gray-200 animate-in fade-in duration-200 shadow-xl">
             <div className="w-3.5 h-3.5 border-2 border-red-500 border-t-transparent rounded-full animate-spin" />
             <span>Connecting {activeServer.name}...</span>
@@ -1544,10 +1619,52 @@ const VideoPlayer: React.FC<VideoPlayerProps> = ({
                   ? undefined
                   : resolvedVideoUrl
               }
-              controls
               autoPlay
               playsInline
               preload="auto"
+              onClick={(e) => {
+                e.stopPropagation();
+                if (showSettingsMenu) {
+                  setShowSettingsMenu(false);
+                  return;
+                }
+                togglePlayPause();
+              }}
+              onDoubleClick={(e) => {
+                e.stopPropagation();
+                toggleFullscreen();
+              }}
+              onLoadedMetadata={(e) => {
+                const vid = e.currentTarget;
+                if (Number.isFinite(vid.duration)) setDuration(vid.duration);
+                vid.playbackRate = playbackRate;
+                if (vid.textTracks && vid.textTracks.length > 0) {
+                  for (let i = 0; i < vid.textTracks.length; i++) {
+                    vid.textTracks[i].mode = subtitlesEnabled ? 'showing' : 'hidden';
+                  }
+                }
+              }}
+              onDurationChange={(e) => {
+                const d = e.currentTarget.duration;
+                if (Number.isFinite(d)) setDuration(d);
+              }}
+              onProgress={(e) => {
+                const vid = e.currentTarget;
+                if (vid.buffered.length > 0) {
+                  setBufferedEnd(vid.buffered.end(vid.buffered.length - 1));
+                }
+              }}
+              onVolumeChange={(e) => {
+                setVolume(e.currentTarget.volume);
+                setIsMuted(e.currentTarget.muted || e.currentTarget.volume === 0);
+              }}
+              onPlay={() => {
+                setIsPlaying(true);
+                setIsLoading(false);
+              }}
+              onPause={() => {
+                setIsPlaying(false);
+              }}
               onLoadedData={() => {
                 setIsLoading(false);
               }}
@@ -1555,22 +1672,29 @@ const VideoPlayer: React.FC<VideoPlayerProps> = ({
                 setIsLoading(false);
               }}
               onPlaying={() => {
+                setIsPlaying(true);
                 setIsLoading(false);
               }}
               onWaiting={() => {
                 setIsLoading(true);
               }}
               onTimeUpdate={(e) => {
+                const vid = e.currentTarget as HTMLVideoElement & {
+                  webkitAudioDecodedByteCount?: number;
+                  mozHasAudio?: boolean;
+                };
+                if (!isScrubbing) {
+                  setCurrentTime(vid.currentTime);
+                }
+                if (Number.isFinite(vid.duration) && vid.duration > 0) {
+                  setDuration(vid.duration);
+                }
                 if (
                   activeServer.id === 'fsplus-direct' &&
                   activeServer.isMkv &&
                   !useChromeMkvFix &&
                   !audioCheckDoneRef.current
                 ) {
-                  const vid = e.currentTarget as HTMLVideoElement & {
-                    webkitAudioDecodedByteCount?: number;
-                    mozHasAudio?: boolean;
-                  };
                   if (vid.currentTime >= 1.8 && !vid.paused && !vid.muted && vid.volume > 0) {
                     audioCheckDoneRef.current = true;
                     const silentChromeMkv =
@@ -1610,7 +1734,7 @@ const VideoPlayer: React.FC<VideoPlayerProps> = ({
                   }
                 }
               }}
-              className="w-full h-full object-contain"
+              className="w-full h-full object-contain cursor-pointer"
             >
               {(() => {
                 const subSrc = (activeServer.subtitleUrl || movie.subtitleUrl || '').trim();
@@ -1626,40 +1750,152 @@ const VideoPlayer: React.FC<VideoPlayerProps> = ({
               })()}
             </video>
 
-            {/* Chrome MKV Compatibility Helper Bar */}
+            {/* CENTER THEATER CONTROLS: Replay 10s · Play/Pause · Forward 10s (matches reference screenshot) */}
+            <div
+              className={`absolute inset-0 z-20 flex items-center justify-center pointer-events-none transition-opacity duration-200 ${
+                showOverlayControls ? 'opacity-100' : 'opacity-0'
+              }`}
+            >
+              <div
+                className={`flex items-center justify-center gap-12 sm:gap-20 md:gap-24 ${
+                  showOverlayControls ? 'pointer-events-auto' : 'pointer-events-none'
+                }`}
+              >
+                {/* Replay 10s */}
+                <button
+                  type="button"
+                  onClick={(e) => {
+                    e.stopPropagation();
+                    seekBy(-10);
+                  }}
+                  className={`min-w-[56px] min-h-[56px] sm:min-w-[68px] sm:min-h-[68px] flex items-center justify-center text-white/75 hover:text-white transition-transform duration-150 active:scale-90 ${
+                    skipFeedback === 'back' ? 'scale-95 text-white' : ''
+                  }`}
+                  title="Rewind 10 seconds (Left Arrow)"
+                  aria-label="Rewind 10 seconds"
+                >
+                  <svg className="w-12 h-12 sm:w-14 sm:h-14" viewBox="0 0 48 48" fill="none">
+                    <path
+                      d="M12.5 16.5C15.5 12.2 20.5 9.5 26 9.5C34.5 9.5 41.5 16.5 41.5 25C41.5 33.5 34.5 40.5 26 40.5C17.5 40.5 10.5 33.5 10.5 25"
+                      stroke="currentColor"
+                      strokeWidth="2.4"
+                      strokeLinecap="round"
+                    />
+                    <path
+                      d="M12 10.5L11.5 17.5L18.5 17"
+                      stroke="currentColor"
+                      strokeWidth="2.4"
+                      strokeLinecap="round"
+                      strokeLinejoin="round"
+                    />
+                    <text
+                      x="25.5"
+                      y="29.5"
+                      textAnchor="middle"
+                      fill="currentColor"
+                      fontSize="13.5"
+                      fontWeight="700"
+                      fontFamily="system-ui, -apple-system, sans-serif"
+                    >
+                      10
+                    </text>
+                  </svg>
+                </button>
+
+                {/* Center Play / Pause */}
+                <button
+                  type="button"
+                  onClick={(e) => {
+                    e.stopPropagation();
+                    togglePlayPause();
+                  }}
+                  className="min-w-[68px] min-h-[68px] sm:min-w-[80px] sm:min-h-[80px] flex items-center justify-center text-white hover:scale-105 transition-transform duration-150 active:scale-95"
+                  title={isPlaying ? 'Pause (Space)' : 'Play (Space)'}
+                  aria-label={isPlaying ? 'Pause' : 'Play'}
+                >
+                  {isLoading ? (
+                    <Loader2 className="w-14 h-14 sm:w-16 sm:h-16 text-white/90 animate-spin stroke-[2]" />
+                  ) : isPlaying ? (
+                    <svg className="w-14 h-14 sm:w-16 sm:h-16" viewBox="0 0 48 48" fill="currentColor">
+                      <rect x="11" y="8" width="9" height="32" rx="1.5" />
+                      <rect x="28" y="8" width="9" height="32" rx="1.5" />
+                    </svg>
+                  ) : (
+                    <svg className="w-14 h-14 sm:w-16 sm:h-16 translate-x-1" viewBox="0 0 48 48" fill="currentColor">
+                      <path d="M12 8.5C12 7.2 13.4 6.4 14.5 7.1L40.5 22.6C41.6 23.2 41.6 24.8 40.5 25.4L14.5 40.9C13.4 41.6 12 40.8 12 39.5V8.5Z" />
+                    </svg>
+                  )}
+                </button>
+
+                {/* Forward 10s */}
+                <button
+                  type="button"
+                  onClick={(e) => {
+                    e.stopPropagation();
+                    seekBy(10);
+                  }}
+                  className={`min-w-[56px] min-h-[56px] sm:min-w-[68px] sm:min-h-[68px] flex items-center justify-center text-white/75 hover:text-white transition-transform duration-150 active:scale-90 ${
+                    skipFeedback === 'forward' ? 'scale-95 text-white' : ''
+                  }`}
+                  title="Forward 10 seconds (Right Arrow)"
+                  aria-label="Forward 10 seconds"
+                >
+                  <svg className="w-12 h-12 sm:w-14 sm:h-14" viewBox="0 0 48 48" fill="none">
+                    <path
+                      d="M35.5 16.5C32.5 12.2 27.5 9.5 22 9.5C13.5 9.5 6.5 16.5 6.5 25C6.5 33.5 13.5 40.5 22 40.5C30.5 40.5 37.5 33.5 37.5 25"
+                      stroke="currentColor"
+                      strokeWidth="2.4"
+                      strokeLinecap="round"
+                    />
+                    <path
+                      d="M36 10.5L36.5 17.5L29.5 17"
+                      stroke="currentColor"
+                      strokeWidth="2.4"
+                      strokeLinecap="round"
+                      strokeLinejoin="round"
+                    />
+                    <text
+                      x="22.5"
+                      y="29.5"
+                      textAnchor="middle"
+                      fill="currentColor"
+                      fontSize="13.5"
+                      fontWeight="700"
+                      fontFamily="system-ui, -apple-system, sans-serif"
+                    >
+                      10
+                    </text>
+                  </svg>
+                </button>
+              </div>
+            </div>
+
+            {/* Chrome MKV Alert Banner — positioned cleanly at top so it NEVER overlaps bottom scrub/controls */}
             {activeServer.id === 'fsplus-direct' &&
               activeServer.isMkv &&
               showMkvBanner &&
-              (mkvIssueReason || useChromeMkvFix || activeServer.needsAudioFix) && (() => {
+              (mkvIssueReason || activeServer.needsAudioFix) && (() => {
                 const rawUrl = activeServer.rawDirectUrl || '';
                 const vlcUrl = rawUrl ? getVlcPlayerUrl(rawUrl) : null;
                 const androidUrl = rawUrl ? getAndroidIntentPlayerUrl(rawUrl, movie.title) : null;
                 return (
-                  <div className="absolute bottom-16 left-1/2 -translate-x-1/2 z-30 w-[94%] max-w-3xl bg-zinc-950/92 backdrop-blur-md border border-amber-500/35 rounded-2xl px-3.5 py-2.5 shadow-2xl flex flex-wrap items-center justify-between gap-2.5 text-xs">
-                    <div className="flex items-center space-x-2.5 min-w-0">
-                      <div className={`p-1.5 rounded-lg shrink-0 ${
-                        mkvIssueReason
-                          ? 'bg-red-500/20 text-red-400'
-                          : useChromeMkvFix
-                            ? 'bg-emerald-500/20 text-emerald-400'
-                            : 'bg-amber-500/20 text-amber-400'
-                      }`}>
-                        {mkvIssueReason ? (
-                          <VolumeX className="w-4 h-4" />
-                        ) : (
-                          <Wrench className="w-4 h-4" />
-                        )}
-                      </div>
-                      <p className="text-[11px] sm:text-xs text-gray-200 font-medium leading-snug">
+                  <div className="absolute top-14 left-1/2 -translate-x-1/2 z-30 w-[92%] max-w-2xl bg-zinc-950/92 backdrop-blur-md border border-white/15 rounded-xl px-3.5 py-2 shadow-2xl flex flex-wrap items-center justify-between gap-2 text-xs">
+                    <div className="flex items-center gap-2 min-w-0">
+                      {mkvIssueReason ? (
+                        <VolumeX className="w-4 h-4 text-red-400 shrink-0" />
+                      ) : (
+                        <Wrench className="w-4 h-4 text-emerald-400 shrink-0" />
+                      )}
+                      <p className="text-[11px] sm:text-xs text-white/90 leading-snug">
                         {mkvIssueReason === 'no-audio'
-                          ? 'No audio in Chrome? This MKV uses Dolby/DTS audio unsupported by Chrome.'
+                          ? 'No audio in Chrome? This MKV uses Dolby/DTS audio.'
                           : mkvIssueReason === 'decode-error'
-                            ? 'Chrome could not decode this MKV codec (HEVC/Dolby). Open in VLC or switch server.'
+                            ? 'Chrome could not decode this MKV codec (HEVC/Dolby).'
                             : useChromeMkvFix
                               ? forceVideoTranscode
-                                ? 'Chrome MKV Full Fix active (Live H.264 + Stereo AAC).'
-                                : 'Chrome MKV Audio Fix active (Live Stereo AAC for Chrome).'
-                              : 'Dolby/DTS MKV detected — if audio is muted in Chrome, open in VLC or switch server.'}
+                                ? 'Chrome MKV Fix active (H.264 + Stereo AAC).'
+                                : 'Chrome MKV Audio Fix active (Live Stereo AAC).'
+                              : 'Dolby/DTS MKV detected — open in VLC or switch server if muted.'}
                       </p>
                     </div>
 
@@ -1673,76 +1909,41 @@ const VideoPlayer: React.FC<VideoPlayerProps> = ({
                             setMkvIssueReason(null);
                             setIsLoading(true);
                           }}
-                          className={`px-2.5 py-1 rounded-lg font-bold text-[11px] border transition ${
-                            useChromeMkvFix
-                              ? 'bg-emerald-500/20 text-emerald-300 border-emerald-500/40 hover:bg-emerald-500/30'
-                              : 'bg-amber-500 text-black border-amber-400 hover:bg-amber-400'
-                          }`}
+                          className="px-2.5 py-1 rounded-lg font-semibold text-[11px] bg-white/15 hover:bg-white/25 text-white transition"
                         >
                           {useChromeMkvFix ? 'Use Raw MKV' : 'Chrome Audio Fix'}
                         </button>
                       )}
-
-                      {activeServer.canTranscodeMkv && useChromeMkvFix && !forceVideoTranscode && (
-                        <button
-                          type="button"
-                          onClick={() => {
-                            setForceVideoTranscode(true);
-                            setIsLoading(true);
-                          }}
-                          className="px-2.5 py-1 rounded-lg font-bold text-[11px] bg-white/10 hover:bg-white/20 text-gray-200 border border-white/15 transition"
-                          title="Use if video is black screen (HEVC/x265 MKV)"
-                        >
-                          Fix Black Screen
-                        </button>
-                      )}
-
                       {vlcUrl && (
                         <a
                           href={vlcUrl}
-                          className="px-2.5 py-1 rounded-lg font-bold text-[11px] bg-orange-500/20 hover:bg-orange-500/35 text-orange-300 border border-orange-500/40 transition flex items-center space-x-1"
-                          title="Open raw MKV in VLC Media Player with all audio tracks"
+                          className="px-2.5 py-1 rounded-lg font-semibold text-[11px] bg-orange-500/25 hover:bg-orange-500/40 text-orange-200 transition flex items-center gap-1"
                         >
                           <ExternalLink className="w-3 h-3" />
-                          <span>Open in VLC</span>
+                          <span>VLC</span>
                         </a>
                       )}
-
                       {androidUrl && (
                         <a
                           href={androidUrl}
-                          className="px-2.5 py-1 rounded-lg font-bold text-[11px] bg-blue-500/20 hover:bg-blue-500/35 text-blue-300 border border-blue-500/40 transition flex items-center space-x-1 sm:hidden"
-                          title="Open in MX Player / Android Video Player"
+                          className="px-2.5 py-1 rounded-lg font-semibold text-[11px] bg-blue-500/25 hover:bg-blue-500/40 text-blue-200 transition flex items-center gap-1 sm:hidden"
                         >
                           <Smartphone className="w-3 h-3" />
-                          <span>MX / Android</span>
+                          <span>MX</span>
                         </a>
                       )}
-
-                      {rawUrl && (
-                        <button
-                          type="button"
-                          onClick={handleCopyDirectLink}
-                          className="px-2.5 py-1 rounded-lg font-bold text-[11px] bg-white/10 hover:bg-white/20 text-gray-200 border border-white/15 transition flex items-center space-x-1"
-                        >
-                          {copiedDirectLink ? <Check className="w-3 h-3 text-emerald-400" /> : <Copy className="w-3 h-3" />}
-                          <span>{copiedDirectLink ? 'Copied!' : 'Copy Link'}</span>
-                        </button>
-                      )}
-
                       <button
                         type="button"
                         onClick={handleNextServer}
-                        className="px-2.5 py-1 rounded-lg font-bold text-[11px] bg-red-600/25 hover:bg-red-600/40 text-red-200 border border-red-500/40 transition"
+                        className="px-2.5 py-1 rounded-lg font-semibold text-[11px] bg-red-600/35 hover:bg-red-600/50 text-white transition"
                       >
                         Next Server
                       </button>
-
                       <button
                         type="button"
                         onClick={() => setShowMkvBanner(false)}
-                        className="p-1 rounded-lg hover:bg-white/10 text-gray-400 hover:text-white transition"
-                        title="Dismiss MKV tip"
+                        className="p-1 rounded-lg hover:bg-white/10 text-white/60 hover:text-white transition"
+                        aria-label="Dismiss notice"
                       >
                         <X className="w-3.5 h-3.5" />
                       </button>
@@ -1750,6 +1951,247 @@ const VideoPlayer: React.FC<VideoPlayerProps> = ({
                   </div>
                 );
               })()}
+
+            {/* BOTTOM THEATER CONTROL BAR (Exact reference layout: Full-width Red Scrubber + Single Clean Row) */}
+            <div
+              onClick={(e) => e.stopPropagation()}
+              className={`absolute bottom-0 left-0 right-0 z-30 bg-gradient-to-t from-black/95 via-black/75 to-transparent pt-14 pb-3 sm:pb-4 px-3 sm:px-5 transition-opacity duration-200 ${
+                showOverlayControls ? 'opacity-100 pointer-events-auto' : 'opacity-0 pointer-events-none'
+              }`}
+            >
+              {/* Full-width Crisp Red Seek Progress Bar */}
+              <div
+                ref={progressBarRef}
+                role="slider"
+                aria-label="Seek timeline"
+                aria-valuemin={0}
+                aria-valuemax={Math.floor(duration || 0)}
+                aria-valuenow={Math.floor(currentTime || 0)}
+                tabIndex={0}
+                onMouseDown={(e) => {
+                  setIsScrubbing(true);
+                  seekToClientX(e.clientX);
+                }}
+                onTouchStart={(e) => {
+                  setIsScrubbing(true);
+                  if (e.touches[0]) seekToClientX(e.touches[0].clientX);
+                }}
+                onMouseMove={(e) => {
+                  const bar = progressBarRef.current;
+                  if (!bar || !duration || !Number.isFinite(duration)) return;
+                  const rect = bar.getBoundingClientRect();
+                  const ratio = Math.max(0, Math.min(1, (e.clientX - rect.left) / rect.width));
+                  setHoverProgress({ percent: ratio * 100, time: ratio * duration });
+                }}
+                onMouseLeave={() => setHoverProgress(null)}
+                className="relative w-full h-5 flex items-center cursor-pointer group mb-1.5"
+              >
+                {/* Hover Time Preview Tooltip */}
+                {hoverProgress && duration > 0 && (
+                  <div
+                    style={{ left: `${Math.max(4, Math.min(96, hoverProgress.percent))}%` }}
+                    className="absolute -top-8 -translate-x-1/2 px-2 py-0.5 rounded bg-black/90 border border-white/15 text-[11px] font-medium text-white tabular-nums pointer-events-none whitespace-nowrap"
+                  >
+                    {formatPlayerTime(hoverProgress.time)}
+                  </div>
+                )}
+
+                {/* Track Rail */}
+                <div className="relative w-full h-[4px] group-hover:h-[6px] bg-white/25 rounded-full overflow-hidden transition-all duration-150">
+                  {/* Buffered Bar */}
+                  <div
+                    style={{ width: `${bufferedPercent}%` }}
+                    className="absolute inset-y-0 left-0 bg-white/35"
+                  />
+                  {/* Red Played Bar */}
+                  <div
+                    style={{ width: `${progressPercent}%` }}
+                    className="absolute inset-y-0 left-0 bg-[#e50914]"
+                  />
+                </div>
+
+                {/* Scrubber Thumb */}
+                {duration > 0 && Number.isFinite(duration) && (
+                  <div
+                    style={{ left: `${progressPercent}%` }}
+                    className="absolute -translate-x-1/2 w-3.5 h-3.5 rounded-full bg-[#e50914] shadow-md scale-0 group-hover:scale-100 transition-transform duration-150 pointer-events-none"
+                  />
+                )}
+              </div>
+
+              {/* Single Clean Control Row: [Left: Play, Volume, Time] · [Center: Title] · [Right: Chat, Servers, Episodes/PiP, CC, Settings, Fullscreen] */}
+              <div className="grid grid-cols-[1fr_auto_1fr] items-center gap-2">
+                {/* Left Cluster */}
+                <div className="flex items-center gap-1 sm:gap-2 min-w-0">
+                  <button
+                    type="button"
+                    onClick={togglePlayPause}
+                    className="min-w-[40px] min-h-[40px] flex items-center justify-center text-white hover:text-white/80 transition active:scale-90 shrink-0"
+                    title={isPlaying ? 'Pause (Space)' : 'Play (Space)'}
+                    aria-label={isPlaying ? 'Pause' : 'Play'}
+                  >
+                    {isPlaying ? (
+                      <Pause className="w-5 h-5 sm:w-6 sm:h-6 fill-white" />
+                    ) : (
+                      <Play className="w-5 h-5 sm:w-6 sm:h-6 fill-white translate-x-[1px]" />
+                    )}
+                  </button>
+
+                  {/* Volume Button + Smooth Desktop Hover Slider */}
+                  <div className="flex items-center group/vol shrink-0">
+                    <button
+                      type="button"
+                      onClick={toggleMute}
+                      className="min-w-[40px] min-h-[40px] flex items-center justify-center text-white hover:text-white/80 transition active:scale-90"
+                      title={isMuted ? 'Unmute (M)' : 'Mute (M)'}
+                      aria-label={isMuted ? 'Unmute' : 'Mute'}
+                    >
+                      {isMuted || volume === 0 ? (
+                        <VolumeX className="w-5 h-5 sm:w-6 sm:h-6" />
+                      ) : volume < 0.5 ? (
+                        <Volume1 className="w-5 h-5 sm:w-6 sm:h-6" />
+                      ) : (
+                        <Volume2 className="w-5 h-5 sm:w-6 sm:h-6" />
+                      )}
+                    </button>
+
+                    <div className="hidden md:flex items-center w-0 overflow-hidden group-hover/vol:w-20 group-focus-within/vol:w-20 transition-all duration-200">
+                      <input
+                        type="range"
+                        min={0}
+                        max={1}
+                        step={0.05}
+                        value={isMuted ? 0 : volume}
+                        onChange={(e) => handleVolumeChange(parseFloat(e.target.value))}
+                        aria-label="Volume"
+                        className="w-16 h-1 accent-[#e50914] cursor-pointer ml-1"
+                      />
+                    </div>
+                  </div>
+
+                  {/* Clean Tabular Timecode (00:06 / 2:25:13) */}
+                  <span className="text-xs sm:text-sm font-medium text-white/90 tabular-nums whitespace-nowrap ml-1">
+                    {formatPlayerTime(currentTime)}
+                    {duration > 0 && Number.isFinite(duration) ? (
+                      <>
+                        <span className="text-white/45 mx-1.5">/</span>
+                        <span className="text-white/75">{formatPlayerTime(duration)}</span>
+                      </>
+                    ) : useChromeMkvFix ? (
+                      <span className="text-white/50 ml-2 text-[11px]">Live AAC</span>
+                    ) : null}
+                  </span>
+                </div>
+
+                {/* Center: Crisp Movie Title */}
+                <div className="hidden sm:flex items-center justify-center gap-2 min-w-0 px-2">
+                  <span className="text-sm md:text-base font-semibold text-white truncate max-w-[28vw] md:max-w-[36vw] tracking-tight">
+                    {movie.title}
+                  </span>
+                  {isSeries && (
+                    <span className="text-xs font-medium text-white/60 tabular-nums whitespace-nowrap shrink-0">
+                      S{season} · E{episode}
+                    </span>
+                  )}
+                </div>
+
+                {/* Right Cluster: Clean Monochrome Icon Row matching Reference Screenshot */}
+                <div className="flex items-center justify-end gap-0.5 sm:gap-1.5">
+                  {onOpenChat && (
+                    <button
+                      type="button"
+                      onClick={onOpenChat}
+                      className="min-w-[40px] min-h-[40px] hidden xs:flex items-center justify-center text-white/85 hover:text-white transition active:scale-90"
+                      title="Live Chat"
+                      aria-label="Live Chat"
+                    >
+                      <MessageSquare className="w-5 h-5 stroke-[1.9]" />
+                    </button>
+                  )}
+
+                  {/* Switch Server (Stacked Layers icon — always 1 tap away) */}
+                  <button
+                    type="button"
+                    onClick={() => setShowServerModal(true)}
+                    className="min-w-[40px] min-h-[40px] flex items-center justify-center text-white/85 hover:text-white transition active:scale-90"
+                    title={`Switch Server (${activeServer.name})`}
+                    aria-label="Switch Server"
+                  >
+                    <Layers className="w-5 h-5 stroke-[1.9]" />
+                  </button>
+
+                  {/* Episodes (TV Series) or Picture-in-Picture (Movie) */}
+                  {isSeries ? (
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setForceSeriesMode(true);
+                        setShowEpisodesModal(true);
+                      }}
+                      className="min-w-[40px] min-h-[40px] flex items-center justify-center text-white/85 hover:text-white transition active:scale-90"
+                      title={`Episodes (S${season}:E${episode})`}
+                      aria-label="Episodes"
+                    >
+                      <Tv className="w-5 h-5 stroke-[1.9]" />
+                    </button>
+                  ) : (
+                    <button
+                      type="button"
+                      onClick={togglePictureInPicture}
+                      className="min-w-[40px] min-h-[40px] hidden sm:flex items-center justify-center text-white/85 hover:text-white transition active:scale-90"
+                      title="Picture-in-Picture"
+                      aria-label="Picture-in-Picture"
+                    >
+                      <PictureInPicture2 className="w-5 h-5 stroke-[1.9]" />
+                    </button>
+                  )}
+
+                  {/* Subtitles CC Toggle */}
+                  <button
+                    type="button"
+                    onClick={toggleSubtitles}
+                    className={`min-w-[40px] min-h-[40px] flex items-center justify-center transition active:scale-90 relative ${
+                      hasSubtitles && subtitlesEnabled ? 'text-white' : 'text-white/55 hover:text-white/85'
+                    }`}
+                    title={hasSubtitles ? (subtitlesEnabled ? 'Disable Subtitles (C)' : 'Enable Subtitles (C)') : 'No subtitles attached'}
+                    aria-label="Subtitles"
+                  >
+                    <Captions className="w-5 h-5 sm:w-[22px] sm:h-[22px] stroke-[1.9]" />
+                    {hasSubtitles && subtitlesEnabled && (
+                      <span className="absolute bottom-1.5 w-4 h-[2px] bg-[#e50914] rounded-full" />
+                    )}
+                  </button>
+
+                  {/* Settings Gear (Speed, Servers, Audio Tracks, MKV Fix, Download, Report) */}
+                  <button
+                    type="button"
+                    onClick={() => setShowSettingsMenu((prev) => !prev)}
+                    className={`min-w-[40px] min-h-[40px] flex items-center justify-center transition active:scale-90 ${
+                      showSettingsMenu ? 'text-white rotate-45' : 'text-white/85 hover:text-white'
+                    }`}
+                    title="Player Settings"
+                    aria-label="Player Settings"
+                  >
+                    <Settings className="w-5 h-5 stroke-[1.9] transition-transform duration-200" />
+                  </button>
+
+                  {/* Fullscreen Toggle */}
+                  <button
+                    type="button"
+                    onClick={toggleFullscreen}
+                    className="min-w-[40px] min-h-[40px] flex items-center justify-center text-white/85 hover:text-white transition active:scale-90"
+                    title={isFullscreen ? 'Exit Fullscreen (F)' : 'Fullscreen (F)'}
+                    aria-label={isFullscreen ? 'Exit Fullscreen' : 'Fullscreen'}
+                  >
+                    {isFullscreen ? (
+                      <Minimize2 className="w-5 h-5 stroke-[1.9]" />
+                    ) : (
+                      <Maximize2 className="w-5 h-5 stroke-[1.9]" />
+                    )}
+                  </button>
+                </div>
+              </div>
+            </div>
           </>
         ) : activeServer.url ? (
           <iframe 
@@ -1772,70 +2214,243 @@ const VideoPlayer: React.FC<VideoPlayerProps> = ({
         ) : null}
       </main>
 
-      {/* 4. SIMPLIFIED SLEEK BOTTOM BAR (Floating Overlay) */}
-      <footer 
-        className={`absolute bottom-0 left-0 right-0 z-40 bg-gradient-to-t from-black/95 via-black/85 to-transparent px-3 sm:px-6 py-2.5 flex items-center justify-between text-[11px] sm:text-xs text-gray-400 border-t border-white/5 transition-all duration-300 backdrop-blur-sm ${
-          controlsVisible || anyModalOpen ? 'opacity-100 translate-y-0' : 'opacity-0 translate-y-4 pointer-events-none'
-        }`}
-      >
-        <div className="flex items-center space-x-2 sm:space-x-3">
-          {/* Active Audio Indicator */}
-          <div className="flex items-center space-x-1.5 text-gray-300 font-bold bg-white/5 px-2.5 py-1 rounded-full border border-white/10">
-            <span className="w-1.5 h-1.5 rounded-full bg-emerald-400" />
-            <span>{activeServer.isHindi ? '🇮🇳 Hindi Audio Active' : '🌐 Multi-Audio Active'}</span>
+      {/* 4. SLEEK UNIFIED SETTINGS POPOVER (Consolidates Speed, Server, Episodes, Audio, MKV Fix, Download, Chat, AdGuard, Report) */}
+      {showSettingsMenu && (
+        <div
+          onClick={(e) => e.stopPropagation()}
+          className={`fixed z-[75] w-72 sm:w-80 max-h-[75vh] overflow-y-auto bg-[#141414]/95 backdrop-blur-xl border border-white/15 rounded-2xl shadow-2xl p-2 space-y-1 text-xs animate-in fade-in duration-150 ${
+            isCustomTheaterVideo
+              ? 'bottom-20 right-3 sm:right-6'
+              : 'top-16 left-3 sm:left-6'
+          }`}
+        >
+          <div className="px-3 py-2 flex items-center justify-between border-b border-white/10">
+            <span className="font-semibold text-white text-xs truncate">{movie.title}</span>
+            <button
+              type="button"
+              onClick={() => setShowSettingsMenu(false)}
+              className="p-1 rounded-lg hover:bg-white/10 text-white/60 hover:text-white"
+              aria-label="Close settings"
+            >
+              <X className="w-3.5 h-3.5" />
+            </button>
           </div>
 
-          {/* Ad-Block Guide Button */}
+          {/* Switch Server */}
           <button
             type="button"
-            onClick={() => setShowAdGuardModal(true)}
-            className="flex items-center space-x-1.5 text-emerald-400 hover:text-emerald-300 font-bold bg-emerald-500/10 hover:bg-emerald-500/20 border border-emerald-500/30 px-2.5 sm:px-3 py-1 rounded-full transition active:scale-95"
-            title="Step-by-step instructions to block all ads with AdGuard DNS"
+            onClick={() => {
+              setShowSettingsMenu(false);
+              setShowServerModal(true);
+            }}
+            className="w-full px-3 py-2.5 rounded-xl hover:bg-white/10 flex items-center justify-between text-left transition"
           >
-            <ShieldCheck className="w-3.5 h-3.5 text-emerald-400" />
-            <span className="hidden xs:inline">Ad-Free (AdGuard DNS)</span>
-            <span className="xs:hidden">Ad-Free</span>
+            <span className="flex items-center gap-2.5 text-white/90 font-medium">
+              <Layers className="w-4 h-4 text-white/70" />
+              <span>Server</span>
+            </span>
+            <span className="text-white/60 truncate max-w-[130px]">{activeServer.name}</span>
           </button>
-        </div>
 
-        <div className="flex items-center space-x-1.5 sm:space-x-2">
-          {onOpenChat && (
+          {/* Episodes (Series) */}
+          {isSeries && (
             <button
               type="button"
-              onClick={onOpenChat}
-              className="text-red-400 hover:text-white font-bold bg-red-600/15 hover:bg-red-600/30 px-2.5 sm:px-3 py-1 rounded-full border border-red-500/30 flex items-center space-x-1.5 transition active:scale-95"
-              title="Open Live Stream Community Chat"
+              onClick={() => {
+                setShowSettingsMenu(false);
+                setForceSeriesMode(true);
+                setShowEpisodesModal(true);
+              }}
+              className="w-full px-3 py-2.5 rounded-xl hover:bg-white/10 flex items-center justify-between text-left transition"
             >
-              <MessageSquare className="w-3.5 h-3.5 text-red-500" />
-              <span className="hidden xs:inline">Live Chat</span>
+              <span className="flex items-center gap-2.5 text-white/90 font-medium">
+                <Tv className="w-4 h-4 text-white/70" />
+                <span>Episodes</span>
+              </span>
+              <span className="text-white/60 tabular-nums">S{season} · E{episode}</span>
             </button>
           )}
 
-          {onOpenGoogleChat && (
-            <button
-              type="button"
-              onClick={onOpenGoogleChat}
-              className="text-blue-400 hover:text-white font-bold bg-blue-600/15 hover:bg-blue-600/30 px-2.5 sm:px-3 py-1 rounded-full border border-blue-500/30 flex items-center space-x-1.5 transition active:scale-95"
-              title="Open Google Workspace Chat"
-            >
-              <svg className="w-3.5 h-3.5 fill-blue-400" viewBox="0 0 24 24">
-                <path d="M20 2H4c-1.1 0-1.99.9-1.99 2L2 22l4-4h14c1.1 0 2-.9 2-2V4c0-1.1-.9-2-2-2zM6 9h12v2H6V9zm8 5H6v-2h8v2zm4-6H6V6h12v2z" />
-              </svg>
-              <span className="hidden sm:inline">Google Chat</span>
-            </button>
+          {/* Playback Speed (for Direct Video) */}
+          {isCustomTheaterVideo && (
+            <div className="px-3 py-2 space-y-1.5 border-t border-white/5">
+              <div className="flex items-center gap-2 text-white/70 font-medium">
+                <Gauge className="w-4 h-4" />
+                <span>Playback Speed</span>
+              </div>
+              <div className="grid grid-cols-5 gap-1">
+                {[0.75, 1, 1.25, 1.5, 2].map((rate) => (
+                  <button
+                    key={rate}
+                    type="button"
+                    onClick={() => handlePlaybackRateChange(rate)}
+                    className={`py-1.5 rounded-lg text-[11px] font-semibold tabular-nums transition ${
+                      playbackRate === rate
+                        ? 'bg-[#e50914] text-white'
+                        : 'bg-white/5 hover:bg-white/15 text-white/80'
+                    }`}
+                  >
+                    {rate}x
+                  </button>
+                ))}
+              </div>
+            </div>
           )}
 
-          <button
-            type="button"
-            onClick={() => setShowReportModal(true)}
-            className="text-gray-400 hover:text-amber-300 font-bold bg-white/5 hover:bg-amber-500/20 px-2.5 sm:px-3 py-1 rounded-full border border-white/10 flex items-center space-x-1.5 transition active:scale-95"
-            title="Report if this movie is buffering or wrong stream"
-          >
-            <AlertTriangle className="w-3.5 h-3.5 text-amber-400" />
-            <span className="hidden xs:inline">Report Stream</span>
-          </button>
+          {/* Multi-Audio Tracks (for 8Stream) */}
+          {activeServer.id === 'streamapi-hls' && audioTracks.length > 0 && (
+            <div className="px-3 py-2 space-y-1.5 border-t border-white/5">
+              <div className="flex items-center gap-2 text-white/70 font-medium">
+                <Headphones className="w-4 h-4" />
+                <span>Audio Track</span>
+              </div>
+              <div className="flex flex-wrap gap-1.5">
+                {audioTracks.map((t) => (
+                  <button
+                    key={t.id || t.title}
+                    type="button"
+                    onClick={() => {
+                      handleSelectAudioLang(t);
+                      setShowSettingsMenu(false);
+                    }}
+                    className={`px-2.5 py-1 rounded-lg text-[11px] font-semibold transition ${
+                      selectedAudioLang.toLowerCase() === t.title.toLowerCase()
+                        ? 'bg-[#e50914] text-white'
+                        : 'bg-white/5 hover:bg-white/15 text-white/80'
+                    }`}
+                  >
+                    {t.title}
+                  </button>
+                ))}
+              </div>
+            </div>
+          )}
+
+          {/* Chrome MKV Tools (when playing an MKV file) */}
+          {activeServer.id === 'fsplus-direct' && activeServer.isMkv && (
+            <div className="px-3 py-2 space-y-1.5 border-t border-white/5">
+              <div className="flex items-center gap-2 text-white/70 font-medium">
+                <Wrench className="w-4 h-4" />
+                <span>MKV Chrome Playback</span>
+              </div>
+              <div className="flex flex-wrap gap-1.5">
+                {activeServer.canTranscodeMkv && (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setUseChromeMkvFix((prev) => !prev);
+                      setForceVideoTranscode(false);
+                      setMkvIssueReason(null);
+                      setIsLoading(true);
+                    }}
+                    className={`px-2.5 py-1.5 rounded-lg text-[11px] font-semibold transition ${
+                      useChromeMkvFix ? 'bg-emerald-600 text-white' : 'bg-white/10 hover:bg-white/20 text-white'
+                    }`}
+                  >
+                    {useChromeMkvFix ? 'AAC Fix: On' : 'Enable AAC Fix'}
+                  </button>
+                )}
+                {activeServer.canTranscodeMkv && useChromeMkvFix && !forceVideoTranscode && (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setForceVideoTranscode(true);
+                      setIsLoading(true);
+                    }}
+                    className="px-2.5 py-1.5 rounded-lg text-[11px] font-semibold bg-white/10 hover:bg-white/20 text-white transition"
+                  >
+                    Fix Black Screen
+                  </button>
+                )}
+                {activeServer.rawDirectUrl && getVlcPlayerUrl(activeServer.rawDirectUrl) && (
+                  <a
+                    href={getVlcPlayerUrl(activeServer.rawDirectUrl)!}
+                    className="px-2.5 py-1.5 rounded-lg text-[11px] font-semibold bg-orange-500/25 hover:bg-orange-500/40 text-orange-200 transition"
+                  >
+                    Open in VLC
+                  </a>
+                )}
+                {activeServer.rawDirectUrl && (
+                  <button
+                    type="button"
+                    onClick={handleCopyDirectLink}
+                    className="px-2.5 py-1.5 rounded-lg text-[11px] font-semibold bg-white/10 hover:bg-white/20 text-white transition"
+                  >
+                    {copiedDirectLink ? 'Copied!' : 'Copy Link'}
+                  </button>
+                )}
+              </div>
+            </div>
+          )}
+
+          {/* Utility Actions: Download, Live Chat, AdGuard DNS, Report */}
+          <div className="pt-1 border-t border-white/10 space-y-0.5">
+            <a
+              href={rawDownloadUrl}
+              target="_blank"
+              rel="noopener noreferrer"
+              download={activeServer.id === 'fsplus-direct' ? true : undefined}
+              onClick={() => setShowSettingsMenu(false)}
+              className="w-full px-3 py-2.5 rounded-xl hover:bg-white/10 flex items-center gap-2.5 text-white/90 font-medium transition"
+            >
+              <Download className="w-4 h-4 text-white/70" />
+              <span>{activeServer.id === 'fsplus-direct' ? 'Direct Download' : 'Download via StreamRip'}</span>
+            </a>
+
+            {onOpenChat && (
+              <button
+                type="button"
+                onClick={() => {
+                  setShowSettingsMenu(false);
+                  onOpenChat();
+                }}
+                className="w-full px-3 py-2.5 rounded-xl hover:bg-white/10 flex items-center gap-2.5 text-white/90 font-medium transition"
+              >
+                <MessageSquare className="w-4 h-4 text-white/70" />
+                <span>Live Community Chat</span>
+              </button>
+            )}
+
+            {onOpenGoogleChat && (
+              <button
+                type="button"
+                onClick={() => {
+                  setShowSettingsMenu(false);
+                  onOpenGoogleChat();
+                }}
+                className="w-full px-3 py-2.5 rounded-xl hover:bg-white/10 flex items-center gap-2.5 text-white/90 font-medium transition"
+              >
+                <Globe className="w-4 h-4 text-white/70" />
+                <span>Google Workspace Chat</span>
+              </button>
+            )}
+
+            <button
+              type="button"
+              onClick={() => {
+                setShowSettingsMenu(false);
+                setShowAdGuardModal(true);
+              }}
+              className="w-full px-3 py-2.5 rounded-xl hover:bg-white/10 flex items-center gap-2.5 text-white/90 font-medium transition"
+            >
+              <ShieldCheck className="w-4 h-4 text-white/70" />
+              <span>Ad-Free Guide (AdGuard DNS)</span>
+            </button>
+
+            <button
+              type="button"
+              onClick={() => {
+                setShowSettingsMenu(false);
+                setShowReportModal(true);
+              }}
+              className="w-full px-3 py-2.5 rounded-xl hover:bg-white/10 flex items-center gap-2.5 text-white/90 font-medium transition"
+            >
+              <AlertTriangle className="w-4 h-4 text-white/70" />
+              <span>Report Stream Issue</span>
+            </button>
+          </div>
         </div>
-      </footer>
+      )}
 
       {/* Instant Stream Fix & Report Modal */}
       <ReportIssueModal
