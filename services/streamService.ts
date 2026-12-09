@@ -564,6 +564,13 @@ export interface StreamServer {
   isVidSrc?: boolean;
   isTv?: boolean;
   isAnime?: boolean;
+  isDirectDirectory?: boolean;
+  subtitleUrl?: string;
+  rawDirectUrl?: string;
+  directoryHref?: string;
+  isMkv?: boolean;
+  needsAudioFix?: boolean;
+  canTranscodeMkv?: boolean;
 }
 
 /**

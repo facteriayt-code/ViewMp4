@@ -544,3 +544,104 @@ export function directoryVideoToMovie(
     directorySource: 'fs.plus.net.bd',
   };
 }
+
+export interface DirectoryMatchResponse {
+  success: boolean;
+  found: boolean;
+  score?: number;
+  matchedFolder?: string;
+  video?: DirectoryItem;
+  alternates?: DirectoryItem[];
+  subtitleUrl?: string | null;
+  isMkv?: boolean;
+  needsAudioFix?: boolean;
+  canTranscodeMkv?: boolean;
+  chromeStreamUrl?: string | null;
+  cached?: boolean;
+  error?: string;
+}
+
+const matchCache = new Map<string, { data: DirectoryMatchResponse; expiresAt: number }>();
+
+export async function matchMovieInDirectory(params: {
+  title: string;
+  year?: number | string | null;
+  tmdbId?: number | string | null;
+  isTv?: boolean;
+  isIndian?: boolean;
+  season?: number;
+  episode?: number;
+}): Promise<DirectoryMatchResponse> {
+  const title = (params.title || '').trim();
+  const yearNum = params.year ? parseInt(String(params.year), 10) : NaN;
+  const year = Number.isFinite(yearNum) ? yearNum : undefined;
+  const tmdbNum = params.tmdbId ? parseInt(String(params.tmdbId), 10) : NaN;
+  const tmdbId = Number.isFinite(tmdbNum) && tmdbNum > 0 ? tmdbNum : undefined;
+  const isTv = Boolean(params.isTv);
+  const season = params.season || 1;
+  const episode = params.episode || 1;
+
+  if (!title && !tmdbId) {
+    return { success: true, found: false };
+  }
+
+  const cacheKey = `${isTv ? 'tv' : 'mv'}:${tmdbId || 0}:${title.toLowerCase()}:${year || 0}:s${season}e${episode}`;
+  const cached = matchCache.get(cacheKey);
+  if (cached && cached.expiresAt > Date.now()) {
+    return cached.data;
+  }
+
+  const qs = new URLSearchParams();
+  qs.set('action', 'match');
+  if (title) qs.set('title', title);
+  if (year) qs.set('year', String(year));
+  if (tmdbId) qs.set('tmdbId', String(tmdbId));
+  qs.set('isTv', isTv ? 'true' : 'false');
+  if (params.isIndian) qs.set('isIndian', 'true');
+  if (isTv) {
+    qs.set('season', String(season));
+    qs.set('episode', String(episode));
+  }
+
+  const res =
+    (await tryFetchJsonApi<DirectoryMatchResponse>(`/api/directory?${qs.toString()}`)) ||
+    (await tryFetchJsonApi<DirectoryMatchResponse>(`/api/directory/match?${qs.toString()}`));
+
+  const finalRes: DirectoryMatchResponse = res || { success: false, found: false };
+  matchCache.set(cacheKey, {
+    data: finalRes,
+    expiresAt: Date.now() + (finalRes.found ? 10 * 60 * 1000 : 3 * 60 * 1000),
+  });
+  return finalRes;
+}
+
+export function isVerifiedFsPlusUrl(url: string | null | undefined): boolean {
+  if (!url) return false;
+  try {
+    const parsed = new URL(url);
+    return parsed.origin === FS_PLUS_ORIGIN;
+  } catch {
+    return false;
+  }
+}
+
+export function getVlcPlayerUrl(directUrl: string): string | null {
+  if (!isVerifiedFsPlusUrl(directUrl)) return null;
+  return `vlc://${directUrl}`;
+}
+
+export function getAndroidIntentPlayerUrl(directUrl: string, title?: string): string | null {
+  if (!isVerifiedFsPlusUrl(directUrl)) return null;
+  const withoutScheme = directUrl.replace(/^https?:\/\//i, '');
+  const titleParam = title ? `;S.title=${encodeURIComponent(title)}` : '';
+  return `intent://${withoutScheme}#Intent;scheme=https;type=video/*${titleParam};end`;
+}
+
+export function getChromeMkvStreamUrl(videoHref: string, startSec: number = 0, transcodeVideo: boolean = false): string {
+  const qs = new URLSearchParams();
+  qs.set('path', videoHref);
+  if (startSec > 0) qs.set('start', String(Math.floor(startSec)));
+  if (transcodeVideo) qs.set('transcodeVideo', 'true');
+  return `/api/directory/stream?${qs.toString()}`;
+}
+

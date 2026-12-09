@@ -2,7 +2,8 @@ import React, { useState, useEffect, useRef, useMemo } from 'react';
 import { 
   ArrowLeft, ShieldCheck, Film, Sparkles, Tv, Play, ChevronLeft, ChevronRight, Layers,
   AlertTriangle, RefreshCw, X, Check, MessageSquare, Maximize2, Minimize2, ChevronDown,
-  Globe, Radio, CheckCircle2, Info, ExternalLink, Headphones, Settings, Volume2, Download
+  Globe, Radio, CheckCircle2, Info, ExternalLink, Headphones, Settings, Volume2, Download,
+  Copy, HardDrive, VolumeX, Wrench, Smartphone
 } from 'lucide-react';
 import { Movie } from '../types.ts';
 import { incrementMovieView } from '../services/storageService.ts';
@@ -17,6 +18,14 @@ import {
   getStreamRipUrl,
   StreamServer 
 } from '../services/streamService.ts';
+import {
+  matchMovieInDirectory,
+  DirectoryMatchResponse,
+  getVlcPlayerUrl,
+  getAndroidIntentPlayerUrl,
+  getChromeMkvStreamUrl,
+  isVerifiedFsPlusUrl,
+} from '../services/movieDirectoryService.ts';
 import { ReportIssueModal } from './ReportIssueModal.tsx';
 import { StreamFixResult } from '../services/streamFixService.ts';
 import { AdGuardDnsModal } from './AdGuardDnsModal.tsx';
@@ -84,6 +93,16 @@ const VideoPlayer: React.FC<VideoPlayerProps> = ({
   const [vercelTestStatus, setVercelTestStatus] = useState<'idle' | 'testing' | 'success' | 'error'>('idle');
   const [vercelTestMessage, setVercelTestMessage] = useState<string>('');
   const [showAudioMenu, setShowAudioMenu] = useState<boolean>(false);
+
+  // Auto-matched Plus.net.bd Direct Server & Chrome MKV Playback State
+  const [directoryMatch, setDirectoryMatch] = useState<DirectoryMatchResponse | null>(null);
+  const [useChromeMkvFix, setUseChromeMkvFix] = useState<boolean>(false);
+  const [forceVideoTranscode, setForceVideoTranscode] = useState<boolean>(false);
+  const [mkvIssueReason, setMkvIssueReason] = useState<'no-audio' | 'decode-error' | null>(null);
+  const [showMkvBanner, setShowMkvBanner] = useState<boolean>(true);
+  const [copiedDirectLink, setCopiedDirectLink] = useState<boolean>(false);
+  const audioCheckDoneRef = useRef<boolean>(false);
+  const preferredDirectServerRef = useRef<boolean>(false);
   
   // Default server category tab: 'all' so users immediately see all active servers
   const isIndian = useMemo(() => isIndianContent(movie), [movie]);
@@ -180,6 +199,88 @@ const VideoPlayer: React.FC<VideoPlayerProps> = ({
       saveContinueWatching(movie, 25, isSeries ? season : undefined, isSeries ? episode : undefined);
     }
   }, [movie, season, episode, isSeries]);
+
+  // Auto-match current movie / TV episode against fs.plus.net.bd and add as built-in server
+  useEffect(() => {
+    let cancelled = false;
+    setDirectoryMatch(null);
+    setUseChromeMkvFix(false);
+    setForceVideoTranscode(false);
+    setMkvIssueReason(null);
+    setShowMkvBanner(true);
+    audioCheckDoneRef.current = false;
+
+    if (movie.directorySource === 'fs.plus.net.bd') {
+      return;
+    }
+
+    matchMovieInDirectory({
+      title: movie.title,
+      year: movie.year,
+      tmdbId,
+      isTv: isSeries,
+      isIndian,
+      season,
+      episode,
+    })
+      .then((res) => {
+        if (cancelled) return;
+        if (!res?.found || !res.video?.directUrl || !isVerifiedFsPlusUrl(res.video.directUrl)) {
+          return;
+        }
+
+        setDirectoryMatch(res);
+        const autoEnableMkvFix = Boolean(res.isMkv && res.needsAudioFix && res.canTranscodeMkv);
+        setUseChromeMkvFix(autoEnableMkvFix);
+
+        const qualityLabel =
+          res.video.quality || (res.video.extension ? res.video.extension.toUpperCase() : '1080P');
+        const directServer: StreamServer = {
+          id: 'fsplus-direct',
+          name: 'Plus Direct HD',
+          url:
+            autoEnableMkvFix && res.chromeStreamUrl
+              ? res.chromeStreamUrl
+              : res.video.directUrl,
+          type: 'video',
+          description: res.isMkv
+            ? res.canTranscodeMkv
+              ? `Direct MKV (${res.video.sizeFormatted || qualityLabel}) • Auto Chrome AAC Audio`
+              : `Direct MKV (${res.video.sizeFormatted || qualityLabel}) • VLC & Download Ready`
+            : `Zero-ads direct MP4 stream (${res.video.sizeFormatted || qualityLabel})`,
+          quality: qualityLabel,
+          badge: res.isMkv
+            ? res.canTranscodeMkv
+              ? 'Direct MKV • Chrome Audio'
+              : 'Direct MKV • Zero Ads'
+            : 'Direct MP4 • Zero Ads',
+          isHindi: isIndian,
+          language: isIndian ? 'Hindi' : 'Multi',
+          isTv: isSeries,
+          isDirectDirectory: true,
+          subtitleUrl: res.subtitleUrl || undefined,
+          rawDirectUrl: res.video.directUrl,
+          directoryHref: res.video.href,
+          isMkv: Boolean(res.isMkv),
+          needsAudioFix: Boolean(res.needsAudioFix),
+          canTranscodeMkv: Boolean(res.canTranscodeMkv),
+        };
+
+        setServers((prev) => [directServer, ...prev.filter((s) => s.id !== 'fsplus-direct')]);
+
+        if (preferredDirectServerRef.current) {
+          setActiveServerId('fsplus-direct');
+          setIframeKey((k) => k + 1);
+        }
+      })
+      .catch(() => {
+        // Silent background match — existing streaming servers continue unaffected
+      });
+
+    return () => {
+      cancelled = true;
+    };
+  }, [movie.id, movie.title, movie.year, movie.directorySource, tmdbId, isSeries, isIndian, season, episode]);
 
   // Track progress while watching
   useEffect(() => {
@@ -318,15 +419,45 @@ const VideoPlayer: React.FC<VideoPlayerProps> = ({
     setIframeKey(k => k + 1);
   };
 
+  // Exclude our first-party Chrome MKV remux endpoint from HLS.js so Chrome plays fragmented MP4 natively
+  const isHlsStreamUrl = (url: string | null | undefined): boolean => {
+    if (!url) return false;
+    if (url.startsWith('/api/directory/stream') || url.includes('action=stream')) return false;
+    return (
+      url.includes('.m3u8') ||
+      url.includes('/stream') ||
+      url.includes('/playlist') ||
+      url.includes('friness-cherlormur')
+    );
+  };
+
+  const resolvedVideoUrl = useMemo(() => {
+    if (activeServer.type !== 'video') return null;
+    if (activeServer.id === 'streamapi-hls') return hlsStreamUrl;
+    if (activeServer.id === 'fsplus-direct') {
+      if (useChromeMkvFix && activeServer.canTranscodeMkv && activeServer.directoryHref) {
+        return getChromeMkvStreamUrl(activeServer.directoryHref, 0, forceVideoTranscode);
+      }
+      return activeServer.rawDirectUrl || activeServer.url || null;
+    }
+    return activeServer.url || null;
+  }, [activeServer, hlsStreamUrl, useChromeMkvFix, forceVideoTranscode]);
+
+  // Reset MKV audio monitor whenever active video source changes
+  useEffect(() => {
+    audioCheckDoneRef.current = false;
+    setMkvIssueReason(null);
+  }, [resolvedVideoUrl, activeServerId]);
+
   // Attach high-performance HLS player for .m3u8 direct streams
   useEffect(() => {
     if (activeServer.type !== 'video' || !videoRef.current) return;
     const video = videoRef.current;
-    const url = activeServer.id === 'streamapi-hls' ? hlsStreamUrl : activeServer.url;
+    const url = resolvedVideoUrl;
 
     if (!url) return;
 
-    if (url.includes('.m3u8') || url.includes('/stream') || url.includes('/playlist') || url.includes('friness-cherlormur')) {
+    if (isHlsStreamUrl(url)) {
       if (Hls.isSupported()) {
         const hls = new Hls({
           enableWorker: true,
@@ -388,13 +519,26 @@ const VideoPlayer: React.FC<VideoPlayerProps> = ({
     } else {
       video.src = url;
     }
-  }, [activeServer.url, activeServer.type, activeServer.id, hlsStreamUrl, iframeKey]);
+  }, [resolvedVideoUrl, activeServer.type, activeServer.id, iframeKey]);
+
+  const handleCopyDirectLink = async () => {
+    const rawUrl = activeServer.rawDirectUrl || activeServer.url;
+    if (!rawUrl || !navigator.clipboard) return;
+    try {
+      await navigator.clipboard.writeText(rawUrl);
+      setCopiedDirectLink(true);
+      setTimeout(() => setCopiedDirectLink(false), 2500);
+    } catch {
+      // Clipboard blocked in iframe context
+    }
+  };
 
   // Group servers into Hindi vs Global
   const hindiServers = useMemo(() => servers.filter(s => s.isHindi), [servers]);
   const globalServers = useMemo(() => servers.filter(s => !s.isHindi), [servers]);
 
   const handleSelectServer = (serverId: string) => {
+    preferredDirectServerRef.current = serverId === 'fsplus-direct';
     if (serverId !== activeServerId) {
       setActiveServerId(serverId);
       setIframeKey(k => k + 1);
@@ -539,8 +683,22 @@ const VideoPlayer: React.FC<VideoPlayerProps> = ({
           </div>
         </div>
 
-        {/* Right: Clean Consolidated Controls (Server Picker, Next Server, Episodes, Fullscreen) */}
+        {/* Right: Clean Consolidated Controls (Direct HD Quick-Switch, Server Picker, Episodes, Fullscreen) */}
         <div className="flex items-center space-x-1.5 sm:space-x-2 shrink-0">
+          {/* 1-Click Direct HD Quick Switch when auto-matched on Plus.net.bd */}
+          {directoryMatch?.found && activeServer.id !== 'fsplus-direct' && (
+            <button
+              type="button"
+              onClick={() => handleSelectServer('fsplus-direct')}
+              className="flex items-center space-x-1.5 px-2.5 sm:px-3 py-1.5 rounded-full text-xs font-black bg-emerald-500/20 hover:bg-emerald-500/35 text-emerald-300 hover:text-white border border-emerald-500/50 transition shadow-md active:scale-95 shrink-0"
+              title="Switch to ad-free direct stream from Plus.net.bd"
+            >
+              <HardDrive className="w-3.5 h-3.5 text-emerald-400" />
+              <span className="hidden md:inline">Plus Direct HD</span>
+              <span className="md:hidden">Direct</span>
+            </button>
+          )}
+
           {/* Main Server Selector Dropdown Button */}
           <button
             type="button"
@@ -551,7 +709,7 @@ const VideoPlayer: React.FC<VideoPlayerProps> = ({
             <span className="flex items-center space-x-1">
               <span className="w-2 h-2 rounded-full bg-emerald-400 animate-pulse" />
               <span className="text-[11px] sm:text-xs font-black text-amber-400">
-                {activeServer.isHindi ? '🇮🇳 Hindi' : '🌐 Multi'}:
+                {activeServer.isDirectDirectory ? '⚡ Direct' : activeServer.isHindi ? '🇮🇳 Hindi' : '🌐 Multi'}:
               </span>
             </span>
             <span className="truncate max-w-[90px] xs:max-w-[130px] sm:max-w-[180px] text-gray-100 font-extrabold text-[11px] sm:text-xs">
@@ -644,9 +802,13 @@ const VideoPlayer: React.FC<VideoPlayerProps> = ({
             {isFullscreen ? <Minimize2 className="w-4 h-4" /> : <Maximize2 className="w-4 h-4" />}
           </button>
 
-          {/* Direct File Download (for Directory streams) or StreamRip Download */}
+          {/* Direct File Download (always uses raw direct file URL) or StreamRip Download */}
           <a
-            href={activeServer.id === 'fsplus-direct' && activeServer.url ? activeServer.url : getStreamRipUrl(movie, season, episode)}
+            href={
+              activeServer.id === 'fsplus-direct'
+                ? (activeServer.rawDirectUrl || activeServer.url || getStreamRipUrl(movie, season, episode))
+                : getStreamRipUrl(movie, season, episode)
+            }
             target="_blank"
             rel="noopener noreferrer"
             download={activeServer.id === 'fsplus-direct' ? true : undefined}
@@ -753,11 +915,19 @@ const VideoPlayer: React.FC<VideoPlayerProps> = ({
                       <div className={`p-2.5 rounded-xl shrink-0 ${
                         isCurrent 
                           ? 'bg-red-600 text-white' 
-                          : s.isHindi 
-                            ? 'bg-amber-500/15 text-amber-400 group-hover:bg-amber-500/25' 
-                            : 'bg-blue-500/15 text-blue-400 group-hover:bg-blue-500/25'
+                          : s.isDirectDirectory
+                            ? 'bg-emerald-500/20 text-emerald-400 group-hover:bg-emerald-500/30'
+                            : s.isHindi 
+                              ? 'bg-amber-500/15 text-amber-400 group-hover:bg-amber-500/25' 
+                              : 'bg-blue-500/15 text-blue-400 group-hover:bg-blue-500/25'
                       }`}>
-                        {s.isHindi ? <Sparkles className="w-4 h-4" /> : <Film className="w-4 h-4" />}
+                        {s.isDirectDirectory ? (
+                          <HardDrive className="w-4 h-4" />
+                        ) : s.isHindi ? (
+                          <Sparkles className="w-4 h-4" />
+                        ) : (
+                          <Film className="w-4 h-4" />
+                        )}
                       </div>
 
                       <div className="min-w-0">
@@ -767,9 +937,11 @@ const VideoPlayer: React.FC<VideoPlayerProps> = ({
                           </h4>
                           {s.badge && (
                             <span className={`text-[9px] font-bold px-2 py-0.5 rounded-full uppercase tracking-wider ${
-                              s.isHindi 
-                                ? 'bg-amber-500/20 text-amber-300 border border-amber-500/40' 
-                                : 'bg-blue-500/20 text-blue-300 border border-blue-500/40'
+                              s.isDirectDirectory
+                                ? 'bg-emerald-500/20 text-emerald-300 border border-emerald-500/40'
+                                : s.isHindi 
+                                  ? 'bg-amber-500/20 text-amber-300 border border-amber-500/40' 
+                                  : 'bg-blue-500/20 text-blue-300 border border-blue-500/40'
                             }`}>
                               {s.badge}
                             </span>
@@ -1055,47 +1227,224 @@ const VideoPlayer: React.FC<VideoPlayerProps> = ({
           </div>
         )}
 
-        {/* Video Player Render - Standard Iframe with full permissions */}
+        {/* Video Player Render - Direct MP4 / Chrome MKV Fix / HLS / Standard Iframe */}
         {activeServer.type === 'video' ? (
-          <video 
-            ref={videoRef}
-            key={`${activeServer.url}-${iframeKey}`}
-            src={
-              !activeServer.url ||
-              activeServer.url.includes('.m3u8') ||
-              activeServer.url.includes('/stream') ||
-              activeServer.url.includes('/playlist')
-                ? undefined
-                : activeServer.url
-            }
-            controls
-            autoPlay
-            playsInline
-            preload="auto"
-            onLoadedData={() => {
-              setIsLoading(false);
-            }}
-            onCanPlay={() => {
-              setIsLoading(false);
-            }}
-            onPlaying={() => {
-              setIsLoading(false);
-            }}
-            onWaiting={() => {
-              setIsLoading(true);
-            }}
-            className="w-full h-full object-contain"
-          >
-            {movie.subtitleUrl && movie.subtitleUrl.trim() !== '' && (
-              <track
-                kind="subtitles"
-                label="English / Directory Subtitles"
-                srcLang="en"
-                src={movie.subtitleUrl}
-                default
-              />
-            )}
-          </video>
+          <>
+            <video 
+              ref={videoRef}
+              key={`${resolvedVideoUrl || activeServer.url}-${iframeKey}`}
+              src={
+                !resolvedVideoUrl || isHlsStreamUrl(resolvedVideoUrl)
+                  ? undefined
+                  : resolvedVideoUrl
+              }
+              controls
+              autoPlay
+              playsInline
+              preload="auto"
+              onLoadedData={() => {
+                setIsLoading(false);
+              }}
+              onCanPlay={() => {
+                setIsLoading(false);
+              }}
+              onPlaying={() => {
+                setIsLoading(false);
+              }}
+              onWaiting={() => {
+                setIsLoading(true);
+              }}
+              onTimeUpdate={(e) => {
+                if (
+                  activeServer.id === 'fsplus-direct' &&
+                  activeServer.isMkv &&
+                  !useChromeMkvFix &&
+                  !audioCheckDoneRef.current
+                ) {
+                  const vid = e.currentTarget as HTMLVideoElement & {
+                    webkitAudioDecodedByteCount?: number;
+                    mozHasAudio?: boolean;
+                  };
+                  if (vid.currentTime >= 1.8 && !vid.paused && !vid.muted && vid.volume > 0) {
+                    audioCheckDoneRef.current = true;
+                    const silentChromeMkv =
+                      (typeof vid.webkitAudioDecodedByteCount === 'number' &&
+                        vid.webkitAudioDecodedByteCount === 0) ||
+                      vid.mozHasAudio === false;
+                    if (silentChromeMkv) {
+                      if (activeServer.canTranscodeMkv) {
+                        setUseChromeMkvFix(true);
+                        setShowMkvBanner(true);
+                        setFailoverNotice('Silent MKV audio detected — switched to Chrome AAC Audio Fix');
+                        setTimeout(() => setFailoverNotice(null), 4500);
+                      } else {
+                        setMkvIssueReason('no-audio');
+                        setShowMkvBanner(true);
+                      }
+                    }
+                  }
+                }
+              }}
+              onError={() => {
+                setIsLoading(false);
+                if (activeServer.id === 'fsplus-direct' && activeServer.isMkv) {
+                  if (activeServer.canTranscodeMkv && !useChromeMkvFix) {
+                    setUseChromeMkvFix(true);
+                    setShowMkvBanner(true);
+                    setFailoverNotice('MKV incompatible with Chrome — enabling Chrome Audio/Container Fix...');
+                    setTimeout(() => setFailoverNotice(null), 4500);
+                  } else if (activeServer.canTranscodeMkv && useChromeMkvFix && !forceVideoTranscode) {
+                    setForceVideoTranscode(true);
+                    setShowMkvBanner(true);
+                    setFailoverNotice('HEVC/x265 MKV detected — enabling full Chrome video + audio fix...');
+                    setTimeout(() => setFailoverNotice(null), 4500);
+                  } else {
+                    setMkvIssueReason('decode-error');
+                    setShowMkvBanner(true);
+                  }
+                }
+              }}
+              className="w-full h-full object-contain"
+            >
+              {(() => {
+                const subSrc = (activeServer.subtitleUrl || movie.subtitleUrl || '').trim();
+                return subSrc !== '' ? (
+                  <track
+                    kind="subtitles"
+                    label="English / Directory Subtitles"
+                    srcLang="en"
+                    src={subSrc}
+                    default
+                  />
+                ) : null;
+              })()}
+            </video>
+
+            {/* Chrome MKV Compatibility Helper Bar */}
+            {activeServer.id === 'fsplus-direct' &&
+              activeServer.isMkv &&
+              showMkvBanner &&
+              (mkvIssueReason || useChromeMkvFix || activeServer.needsAudioFix) && (() => {
+                const rawUrl = activeServer.rawDirectUrl || '';
+                const vlcUrl = rawUrl ? getVlcPlayerUrl(rawUrl) : null;
+                const androidUrl = rawUrl ? getAndroidIntentPlayerUrl(rawUrl, movie.title) : null;
+                return (
+                  <div className="absolute bottom-16 left-1/2 -translate-x-1/2 z-30 w-[94%] max-w-3xl bg-zinc-950/92 backdrop-blur-md border border-amber-500/35 rounded-2xl px-3.5 py-2.5 shadow-2xl flex flex-wrap items-center justify-between gap-2.5 text-xs">
+                    <div className="flex items-center space-x-2.5 min-w-0">
+                      <div className={`p-1.5 rounded-lg shrink-0 ${
+                        mkvIssueReason
+                          ? 'bg-red-500/20 text-red-400'
+                          : useChromeMkvFix
+                            ? 'bg-emerald-500/20 text-emerald-400'
+                            : 'bg-amber-500/20 text-amber-400'
+                      }`}>
+                        {mkvIssueReason ? (
+                          <VolumeX className="w-4 h-4" />
+                        ) : (
+                          <Wrench className="w-4 h-4" />
+                        )}
+                      </div>
+                      <p className="text-[11px] sm:text-xs text-gray-200 font-medium leading-snug">
+                        {mkvIssueReason === 'no-audio'
+                          ? 'No audio in Chrome? This MKV uses Dolby/DTS audio unsupported by Chrome.'
+                          : mkvIssueReason === 'decode-error'
+                            ? 'Chrome could not decode this MKV codec (HEVC/Dolby). Open in VLC or switch server.'
+                            : useChromeMkvFix
+                              ? forceVideoTranscode
+                                ? 'Chrome MKV Full Fix active (Live H.264 + Stereo AAC).'
+                                : 'Chrome MKV Audio Fix active (Live Stereo AAC for Chrome).'
+                              : 'Dolby/DTS MKV detected — if audio is muted in Chrome, open in VLC or switch server.'}
+                      </p>
+                    </div>
+
+                    <div className="flex flex-wrap items-center gap-1.5 shrink-0">
+                      {activeServer.canTranscodeMkv && (
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setUseChromeMkvFix((prev) => !prev);
+                            setForceVideoTranscode(false);
+                            setMkvIssueReason(null);
+                            setIsLoading(true);
+                          }}
+                          className={`px-2.5 py-1 rounded-lg font-bold text-[11px] border transition ${
+                            useChromeMkvFix
+                              ? 'bg-emerald-500/20 text-emerald-300 border-emerald-500/40 hover:bg-emerald-500/30'
+                              : 'bg-amber-500 text-black border-amber-400 hover:bg-amber-400'
+                          }`}
+                        >
+                          {useChromeMkvFix ? 'Use Raw MKV' : 'Chrome Audio Fix'}
+                        </button>
+                      )}
+
+                      {activeServer.canTranscodeMkv && useChromeMkvFix && !forceVideoTranscode && (
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setForceVideoTranscode(true);
+                            setIsLoading(true);
+                          }}
+                          className="px-2.5 py-1 rounded-lg font-bold text-[11px] bg-white/10 hover:bg-white/20 text-gray-200 border border-white/15 transition"
+                          title="Use if video is black screen (HEVC/x265 MKV)"
+                        >
+                          Fix Black Screen
+                        </button>
+                      )}
+
+                      {vlcUrl && (
+                        <a
+                          href={vlcUrl}
+                          className="px-2.5 py-1 rounded-lg font-bold text-[11px] bg-orange-500/20 hover:bg-orange-500/35 text-orange-300 border border-orange-500/40 transition flex items-center space-x-1"
+                          title="Open raw MKV in VLC Media Player with all audio tracks"
+                        >
+                          <ExternalLink className="w-3 h-3" />
+                          <span>Open in VLC</span>
+                        </a>
+                      )}
+
+                      {androidUrl && (
+                        <a
+                          href={androidUrl}
+                          className="px-2.5 py-1 rounded-lg font-bold text-[11px] bg-blue-500/20 hover:bg-blue-500/35 text-blue-300 border border-blue-500/40 transition flex items-center space-x-1 sm:hidden"
+                          title="Open in MX Player / Android Video Player"
+                        >
+                          <Smartphone className="w-3 h-3" />
+                          <span>MX / Android</span>
+                        </a>
+                      )}
+
+                      {rawUrl && (
+                        <button
+                          type="button"
+                          onClick={handleCopyDirectLink}
+                          className="px-2.5 py-1 rounded-lg font-bold text-[11px] bg-white/10 hover:bg-white/20 text-gray-200 border border-white/15 transition flex items-center space-x-1"
+                        >
+                          {copiedDirectLink ? <Check className="w-3 h-3 text-emerald-400" /> : <Copy className="w-3 h-3" />}
+                          <span>{copiedDirectLink ? 'Copied!' : 'Copy Link'}</span>
+                        </button>
+                      )}
+
+                      <button
+                        type="button"
+                        onClick={handleNextServer}
+                        className="px-2.5 py-1 rounded-lg font-bold text-[11px] bg-red-600/25 hover:bg-red-600/40 text-red-200 border border-red-500/40 transition"
+                      >
+                        Next Server
+                      </button>
+
+                      <button
+                        type="button"
+                        onClick={() => setShowMkvBanner(false)}
+                        className="p-1 rounded-lg hover:bg-white/10 text-gray-400 hover:text-white transition"
+                        title="Dismiss MKV tip"
+                      >
+                        <X className="w-3.5 h-3.5" />
+                      </button>
+                    </div>
+                  </div>
+                );
+              })()}
+          </>
         ) : activeServer.url ? (
           <iframe 
             key={`${activeServer.url}-${iframeKey}`}

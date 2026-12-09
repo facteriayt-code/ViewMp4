@@ -8,6 +8,7 @@ import { WebSocketServer, WebSocket } from "ws";
 import { createServer as createViteServer } from "vite";
 import path from "path";
 import { fileURLToPath } from "url";
+import { spawn, spawnSync } from "child_process";
 import fetch from "node-fetch";
 import { createClient } from "@supabase/supabase-js";
 import admin from 'firebase-admin';
@@ -2492,6 +2493,434 @@ Recommend exactly ONE great movie they would love. Provide response in format:
     }
   };
 
+  // Detect whether ffmpeg is available on this Node.js runtime for live Chrome MKV audio remuxing
+  const HAS_FFMPEG = (() => {
+    try {
+      const check = spawnSync("ffmpeg", ["-version"], { timeout: 2500, stdio: "ignore", shell: false });
+      return check.status === 0;
+    } catch {
+      return false;
+    }
+  })();
+
+  let activeMkvRemuxCount = 0;
+  const MAX_CONCURRENT_REMUX = 3;
+
+  function normalizeTitleForMatch(str: string): string {
+    return String(str || "")
+      .toLowerCase()
+      .replace(/\s*\[tmdb-\d+\]\s*/gi, " ")
+      .replace(/\s*\((?:19|20)\d{2}(?:-(?:19|20)\d{2})?\)\s*/g, " ")
+      .replace(/&/g, " and ")
+      .replace(/['’`]/g, "")
+      .replace(/[^a-z0-9]+/g, " ")
+      .trim();
+  }
+
+  function scoreDirectoryMatch(
+    item: ReturnType<typeof parseDirectoryEntry>,
+    normQuery: string,
+    queryTokens: string[],
+    targetYear: number | null,
+    targetTmdbId: number | null
+  ): number {
+    if (targetTmdbId && item.tmdbId && item.tmdbId === targetTmdbId) {
+      return 1000;
+    }
+
+    const normCandidate = normalizeTitleForMatch(item.displayName || item.name);
+    if (!normCandidate || !normQuery) return 0;
+
+    let score = 0;
+    if (normCandidate === normQuery) {
+      score = 880;
+    } else if (
+      normCandidate.startsWith(`${normQuery} `) ||
+      normQuery.startsWith(`${normCandidate} `)
+    ) {
+      const minLen = Math.min(normCandidate.length, normQuery.length);
+      const maxLen = Math.max(normCandidate.length, normQuery.length);
+      if (minLen >= 4 && minLen / maxLen >= 0.6) {
+        score = 760;
+      }
+    } else if (queryTokens.length >= 2) {
+      const candTokens = normCandidate.split(" ").filter(Boolean);
+      const candSet = new Set(candTokens);
+      const matchedCount = queryTokens.filter(t => candSet.has(t)).length;
+      const precision = matchedCount / Math.max(candTokens.length, 1);
+      const recall = matchedCount / queryTokens.length;
+      if (recall === 1 && precision >= 0.72) {
+        score = 740;
+      } else if (recall >= 0.85 && precision >= 0.8) {
+        score = 700;
+      }
+    }
+
+    if (score === 0) return 0;
+
+    if (targetYear && item.year) {
+      const diff = Math.abs(targetYear - item.year);
+      if (diff === 0) score += 80;
+      else if (diff === 1) score += 35;
+      else score -= 240; // Avoid matching an older/newer remake with the same name
+    }
+
+    return score;
+  }
+
+  function isLikelyIncompatibleChromeAudio(filename: string): boolean {
+    const lower = filename.toLowerCase();
+    return (
+      /\b(ddp|e-?ac-?3|ac3|dd5\.?1|dts|truehd|atmos|flac)\b/i.test(lower) ||
+      /\b(hevc|x265|h\.?265)\b/i.test(lower)
+    );
+  }
+
+  function rankPlayableVideos(videos: ReturnType<typeof parseDirectoryEntry>[]) {
+    const filtered = videos.filter(v => !/\bsample\b/i.test(v.name));
+    const list = filtered.length > 0 ? filtered : videos;
+
+    const qualityScore = (v: ReturnType<typeof parseDirectoryEntry>) => {
+      let s = 0;
+      if (v.extension === "mp4") s += 500;
+      else if (v.extension === "webm") s += 400;
+      else if (v.extension === "mkv") s += 200;
+
+      if (!isLikelyIncompatibleChromeAudio(v.name)) s += 120;
+      if (/\b1080p\b/i.test(v.name)) s += 45;
+      else if (/\b720p\b/i.test(v.name)) s += 35;
+      else if (/\b2160p|4k\b/i.test(v.name)) s += 25;
+      if (/\b(x264|h\.?264|avc)\b/i.test(v.name)) s += 20;
+      if (/\b(aac|mp3|opus)\b/i.test(v.name)) s += 25;
+      return s;
+    };
+
+    return [...list].sort((a, b) => qualityScore(b) - qualityScore(a));
+  }
+
+  function matchEpisodeFile(
+    videos: ReturnType<typeof parseDirectoryEntry>[],
+    seasonNum: number,
+    episodeNum: number
+  ) {
+    const sPad = String(seasonNum).padStart(2, "0");
+    const ePad = String(episodeNum).padStart(2, "0");
+    const patterns = [
+      new RegExp(`\\bS0*${seasonNum}[\\s._-]*E0*${episodeNum}(?!\\d)`, "i"),
+      new RegExp(`\\b${seasonNum}x0*${episodeNum}(?!\\d)`, "i"),
+      new RegExp(`(?:^|[\\s._-])S${sPad}E${ePad}(?!\\d)`, "i"),
+      new RegExp(`(?:^|[\\s._-])(?:ep?|episode)[\\s._-]*0*${episodeNum}(?!\\d)`, "i"),
+    ];
+    const matches = videos.filter(v => patterns.some(rx => rx.test(v.name)));
+    return rankPlayableVideos(matches);
+  }
+
+  async function fetchFsPlusItemsCached(dirPath: string): Promise<ReturnType<typeof parseDirectoryEntry>[]> {
+    const cacheKey = `fsplus_raw_items:${dirPath}`;
+    const cached = getApiCache<ReturnType<typeof parseDirectoryEntry>[]>(cacheKey);
+    if (cached) return cached;
+    const items = await fetchFsPlusItems(dirPath);
+    setApiCache(cacheKey, items, 900); // 15 min cache for fast matching
+    return items;
+  }
+
+  function getMovieYearBuckets(year: number | null): string[] {
+    if (!year || !Number.isFinite(year)) {
+      return ["2026/", "2025/", "2024/"];
+    }
+    if (year >= 2011 && year <= 2026) {
+      const buckets = [`${year}/`];
+      if (year - 1 >= 2011) buckets.push(`${year - 1}/`);
+      else if (year - 1 === 2010) buckets.push("2000-2010/");
+      if (year + 1 <= 2026) buckets.push(`${year + 1}/`);
+      return buckets;
+    }
+    if (year >= 2000 && year <= 2010) return ["2000-2010/"];
+    if (year >= 1900 && year <= 1999) return ["1900-1999/"];
+    return ["2026/", "2025/"];
+  }
+
+  // 5. Auto-match any movie or TV episode against fs.plus.net.bd (for seamless VideoPlayer server integration)
+  const handleDirectoryMatch = async (req: express.Request, res: express.Response) => {
+    try {
+      const title = typeof req.query.title === "string" ? req.query.title.trim().slice(0, 200) : "";
+      const yearRaw = typeof req.query.year === "string" ? parseInt(req.query.year, 10) : NaN;
+      const year = Number.isFinite(yearRaw) && yearRaw >= 1900 && yearRaw <= 2035 ? yearRaw : null;
+      const tmdbRaw = typeof req.query.tmdbId === "string" ? parseInt(req.query.tmdbId, 10) : NaN;
+      const tmdbId = Number.isFinite(tmdbRaw) && tmdbRaw > 0 ? tmdbRaw : null;
+      const isTv = req.query.isTv === "true" || req.query.isTv === "1";
+      const isIndian = req.query.isIndian === "true" || req.query.isIndian === "1";
+      const seasonRaw = typeof req.query.season === "string" ? parseInt(req.query.season, 10) : 1;
+      const episodeRaw = typeof req.query.episode === "string" ? parseInt(req.query.episode, 10) : 1;
+      const season = Number.isFinite(seasonRaw) && seasonRaw >= 1 && seasonRaw <= 100 ? seasonRaw : 1;
+      const episode = Number.isFinite(episodeRaw) && episodeRaw >= 1 && episodeRaw <= 500 ? episodeRaw : 1;
+
+      if (!title && !tmdbId) {
+        return res.status(400).json({ success: false, found: false, error: "Title or TMDb ID required." });
+      }
+
+      const normQuery = normalizeTitleForMatch(title);
+      const queryTokens = normQuery.split(" ").filter(Boolean);
+      const matchCacheKey = `fsplus_match:${isTv ? "tv" : "mv"}:${tmdbId || 0}:${normQuery}:${year || 0}:s${season}e${episode}`;
+      const cachedMatch = getApiCache<any>(matchCacheKey);
+      if (cachedMatch) {
+        return res.json({ ...cachedMatch, cached: true });
+      }
+
+      let bestFolder: ReturnType<typeof parseDirectoryEntry> | null = null;
+      let bestScore = 0;
+
+      if (isTv) {
+        const tvRoots = isIndian
+          ? [
+              "/TV-Series/Indian-Web-Shows/",
+              "/TV-Series/English/",
+              "/TV-Series/Korean/",
+              "/TV-Series/Japanese-Anime-Animated/",
+            ]
+          : [
+              "/TV-Series/English/",
+              "/TV-Series/Indian-Web-Shows/",
+              "/TV-Series/Korean/",
+              "/TV-Series/Japanese-Anime-Animated/",
+            ];
+
+        const settled = await Promise.allSettled(tvRoots.map(root => fetchFsPlusItemsCached(root)));
+        for (const r of settled) {
+          if (r.status !== "fulfilled") continue;
+          for (const item of r.value) {
+            if (item.type !== "folder") continue;
+            const s = scoreDirectoryMatch(item, normQuery, queryTokens, year, tmdbId);
+            if (s > bestScore) {
+              bestScore = s;
+              bestFolder = item;
+            }
+          }
+        }
+      } else {
+        const movieCategories = isIndian
+          ? [
+              "/Movies/Hindi/",
+              "/Movies/South-Indian/",
+              "/Movies/Indian-Bangla/",
+              "/Movies/English/",
+              "/Movies/Asian/",
+              "/Movies/Foreign/",
+            ]
+          : [
+              "/Movies/English/",
+              "/Movies/Hindi/",
+              "/Movies/South-Indian/",
+              "/Movies/Asian/",
+              "/Movies/Foreign/",
+              "/Movies/Indian-Bangla/",
+            ];
+        const yearBuckets = getMovieYearBuckets(year);
+
+        // Search primary year bucket first across all 6 categories in parallel (very fast)
+        for (const bucket of yearBuckets) {
+          const targetDirs = movieCategories.map(cat => `${cat}${bucket}`);
+          const settled = await Promise.allSettled(targetDirs.map(dir => fetchFsPlusItemsCached(dir)));
+          for (const r of settled) {
+            if (r.status !== "fulfilled") continue;
+            for (const item of r.value) {
+              if (item.type !== "folder" && item.type !== "video") continue;
+              const s = scoreDirectoryMatch(item, normQuery, queryTokens, year, tmdbId);
+              if (s > bestScore) {
+                bestScore = s;
+                bestFolder = item;
+              }
+            }
+          }
+          if (bestScore >= 850) break;
+        }
+      }
+
+      if (!bestFolder || bestScore < 700) {
+        const missPayload = { success: true, found: false, canTranscodeMkv: HAS_FFMPEG };
+        setApiCache(matchCacheKey, missPayload, 300);
+        return res.json(missPayload);
+      }
+
+      // Resolve matched folder into playable video + subtitle
+      let chosenVideo: ReturnType<typeof parseDirectoryEntry> | null = null;
+      let chosenSubtitle: ReturnType<typeof parseDirectoryEntry> | null = null;
+      let alternates: ReturnType<typeof parseDirectoryEntry>[] = [];
+
+      if (bestFolder.type === "video") {
+        chosenVideo = bestFolder;
+      } else if (isTv) {
+        const showContents = await fetchFsPlusItemsCached(bestFolder.href);
+        const seasonRx = new RegExp(`(?:season|s)[\\s._-]*0*${season}\\b`, "i");
+        const seasonFolder = showContents.find(i => i.type === "folder" && seasonRx.test(i.name));
+        const targetItems = seasonFolder
+          ? await fetchFsPlusItemsCached(seasonFolder.href)
+          : showContents;
+
+        const folderVideos = targetItems.filter(i => i.type === "video");
+        const folderSubs = targetItems.filter(i => i.type === "subtitle");
+        const matchedEps = matchEpisodeFile(folderVideos, season, episode);
+
+        if (matchedEps.length > 0) {
+          chosenVideo = matchedEps[0];
+          alternates = matchedEps.slice(1, 4);
+        }
+
+        if (chosenVideo && folderSubs.length > 0) {
+          const epBase = chosenVideo.name.replace(/\.[^.]+$/, "").toLowerCase();
+          chosenSubtitle =
+            folderSubs.find(s => s.name.replace(/\.[^.]+$/, "").toLowerCase() === epBase) ||
+            folderSubs.find(s => new RegExp(`S0*${season}E0*${episode}(?!\\d)`, "i").test(s.name)) ||
+            null;
+        }
+      } else {
+        const folderContents = await fetchFsPlusItemsCached(bestFolder.href);
+        const ranked = rankPlayableVideos(folderContents.filter(i => i.type === "video"));
+        const folderSubs = folderContents.filter(i => i.type === "subtitle");
+        if (ranked.length > 0) {
+          chosenVideo = ranked[0];
+          alternates = ranked.slice(1, 4);
+        }
+        if (chosenVideo && folderSubs.length > 0) {
+          const base = chosenVideo.name.replace(/\.[^.]+$/, "").toLowerCase();
+          chosenSubtitle =
+            folderSubs.find(s => s.name.replace(/\.[^.]+$/, "").toLowerCase() === base) ||
+            folderSubs[0];
+        }
+      }
+
+      if (!chosenVideo || !chosenVideo.directUrl) {
+        const missPayload = { success: true, found: false, canTranscodeMkv: HAS_FFMPEG };
+        setApiCache(matchCacheKey, missPayload, 300);
+        return res.json(missPayload);
+      }
+
+      const isMkv = chosenVideo.extension === "mkv";
+      const needsAudioFix = isMkv && isLikelyIncompatibleChromeAudio(chosenVideo.name);
+      const chromeStreamUrl =
+        HAS_FFMPEG && isMkv
+          ? `/api/directory/stream?path=${encodeURIComponent(chosenVideo.href)}`
+          : null;
+
+      const payload = {
+        success: true,
+        found: true,
+        score: bestScore,
+        matchedFolder: bestFolder.displayName,
+        video: chosenVideo,
+        alternates,
+        subtitleUrl: chosenSubtitle
+          ? `/api/directory?action=subtitle&path=${encodeURIComponent(chosenSubtitle.href)}`
+          : null,
+        isMkv,
+        needsAudioFix,
+        canTranscodeMkv: HAS_FFMPEG,
+        chromeStreamUrl,
+      };
+
+      setApiCache(matchCacheKey, payload, 900);
+      res.json(payload);
+    } catch (err: any) {
+      console.error("[Directory Match] Error:", err.message);
+      res.status(502).json({ success: false, found: false, error: "Could not match title right now." });
+    }
+  };
+
+  // 6. Live Chrome-Compatible MKV Stream Remuxer (copies H.264 video, transcodes AC3/DDP/DTS -> Stereo AAC fMP4)
+  const handleDirectoryStream = async (req: express.Request, res: express.Response) => {
+    if (!HAS_FFMPEG) {
+      return res.status(501).json({ success: false, error: "Live MKV audio transcoding is unavailable on this host." });
+    }
+
+    const rawPath = typeof req.query.path === "string" ? req.query.path : "";
+    const normalized = sanitizeDirectoryPath(rawPath);
+    if (!normalized) {
+      return res.status(400).send("Invalid or restricted video path.");
+    }
+
+    const extMatch = normalized.match(/\.([a-zA-Z0-9]{2,5})$/);
+    const ext = extMatch ? extMatch[1].toLowerCase() : "";
+    if (!VIDEO_EXTENSIONS.has(ext)) {
+      return res.status(400).send("Unsupported video file extension.");
+    }
+
+    const targetUrl = new URL(normalized, FS_PLUS_ORIGIN);
+    if (targetUrl.origin !== FS_PLUS_ORIGIN) {
+      return res.status(400).send("Disallowed stream origin.");
+    }
+
+    if (activeMkvRemuxCount >= MAX_CONCURRENT_REMUX) {
+      return res.status(503).send("Server transcode capacity reached. Please retry or use Direct MKV / VLC.");
+    }
+
+    const startRaw = typeof req.query.start === "string" ? parseFloat(req.query.start) : 0;
+    const startSec = Number.isFinite(startRaw) && startRaw > 0 && startRaw < 36000 ? Math.floor(startRaw) : 0;
+    const forceVideoTranscode =
+      req.query.transcodeVideo === "true" || /\b(hevc|x265|h\.?265)\b/i.test(decodeURIComponent(normalized));
+
+    const args: string[] = [
+      "-hide_banner",
+      "-loglevel", "error",
+      "-reconnect", "1",
+      "-reconnect_streamed", "1",
+      "-reconnect_delay_max", "5",
+    ];
+    if (startSec > 0) {
+      args.push("-ss", String(startSec));
+    }
+    args.push(
+      "-i", targetUrl.toString(),
+      "-map", "0:v:0",
+      "-map", "0:a:0?",
+      ...(forceVideoTranscode
+        ? ["-c:v", "libx264", "-preset", "ultrafast", "-crf", "23", "-pix_fmt", "yuv420p"]
+        : ["-c:v", "copy"]),
+      "-c:a", "aac",
+      "-ac", "2",
+      "-b:a", "192k",
+      "-f", "mp4",
+      "-movflags", "frag_keyframe+empty_moov+default_base_moof",
+      "pipe:1"
+    );
+
+    activeMkvRemuxCount++;
+    const ff = spawn("ffmpeg", args, { shell: false, stdio: ["ignore", "pipe", "pipe"] });
+    let finished = false;
+    const cleanup = () => {
+      if (finished) return;
+      finished = true;
+      activeMkvRemuxCount = Math.max(0, activeMkvRemuxCount - 1);
+      try {
+        if (!ff.killed) ff.kill("SIGKILL");
+      } catch {}
+    };
+
+    res.setHeader("Content-Type", "video/mp4");
+    res.setHeader("X-Content-Type-Options", "nosniff");
+    res.setHeader("Cache-Control", "no-store");
+
+    ff.stdout.pipe(res);
+
+    ff.stderr.on("data", (chunk: Buffer) => {
+      const msg = chunk.toString("utf8").trim();
+      if (msg) console.warn("[MKV Remux]", msg.slice(0, 200));
+    });
+
+    ff.on("error", () => {
+      cleanup();
+      if (!res.headersSent) res.status(502).send("Stream remux failed.");
+      else res.end();
+    });
+
+    ff.on("close", () => {
+      cleanup();
+      if (!res.writableEnded) res.end();
+    });
+
+    req.on("close", cleanup);
+    res.on("close", cleanup);
+  };
+
   // Unified query-action endpoint (matches Vercel /api/directory.ts directly)
   apiRouter.get("/directory", async (req, res) => {
     const action = typeof req.query.action === "string" ? req.query.action.trim().toLowerCase() : "browse";
@@ -2499,6 +2928,8 @@ Recommend exactly ONE great movie they would love. Provide response in format:
     if (action === "resolve") return handleDirectoryResolve(req, res);
     if (action === "search") return handleDirectorySearch(req, res);
     if (action === "subtitle") return handleDirectorySubtitle(req, res);
+    if (action === "match") return handleDirectoryMatch(req, res);
+    if (action === "stream") return handleDirectoryStream(req, res);
     return res.status(404).json({ success: false, error: "Unknown directory action." });
   });
 
@@ -2507,6 +2938,8 @@ Recommend exactly ONE great movie they would love. Provide response in format:
   apiRouter.get("/directory/resolve", handleDirectoryResolve);
   apiRouter.get("/directory/search", handleDirectorySearch);
   apiRouter.get("/directory/subtitle", handleDirectorySubtitle);
+  apiRouter.get("/directory/match", handleDirectoryMatch);
+  apiRouter.get("/directory/stream", handleDirectoryStream);
 
   // Mount API Router
   app.use("/api", apiRouter);

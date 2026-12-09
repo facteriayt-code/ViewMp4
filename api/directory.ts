@@ -349,6 +349,140 @@ function getQueryParam(req: any, key: string): string {
   }
 }
 
+function normalizeTitleForMatch(str: string): string {
+  return String(str || '')
+    .toLowerCase()
+    .replace(/\s*\[tmdb-\d+\]\s*/gi, ' ')
+    .replace(/\s*\((?:19|20)\d{2}(?:-(?:19|20)\d{2})?\)\s*/g, ' ')
+    .replace(/&/g, ' and ')
+    .replace(/['’`]/g, '')
+    .replace(/[^a-z0-9]+/g, ' ')
+    .trim();
+}
+
+function scoreDirectoryMatch(
+  item: ReturnType<typeof parseDirectoryEntry>,
+  normQuery: string,
+  queryTokens: string[],
+  targetYear: number | null,
+  targetTmdbId: number | null
+): number {
+  if (targetTmdbId && item.tmdbId && item.tmdbId === targetTmdbId) {
+    return 1000;
+  }
+
+  const normCandidate = normalizeTitleForMatch(item.displayName || item.name);
+  if (!normCandidate || !normQuery) return 0;
+
+  let score = 0;
+  if (normCandidate === normQuery) {
+    score = 880;
+  } else if (
+    normCandidate.startsWith(`${normQuery} `) ||
+    normQuery.startsWith(`${normCandidate} `)
+  ) {
+    const minLen = Math.min(normCandidate.length, normQuery.length);
+    const maxLen = Math.max(normCandidate.length, normQuery.length);
+    if (minLen >= 4 && minLen / maxLen >= 0.6) {
+      score = 760;
+    }
+  } else if (queryTokens.length >= 2) {
+    const candTokens = normCandidate.split(' ').filter(Boolean);
+    const candSet = new Set(candTokens);
+    const matchedCount = queryTokens.filter((t) => candSet.has(t)).length;
+    const precision = matchedCount / Math.max(candTokens.length, 1);
+    const recall = matchedCount / queryTokens.length;
+    if (recall === 1 && precision >= 0.72) {
+      score = 740;
+    } else if (recall >= 0.85 && precision >= 0.8) {
+      score = 700;
+    }
+  }
+
+  if (score === 0) return 0;
+
+  if (targetYear && item.year) {
+    const diff = Math.abs(targetYear - item.year);
+    if (diff === 0) score += 80;
+    else if (diff === 1) score += 35;
+    else score -= 240;
+  }
+
+  return score;
+}
+
+function isLikelyIncompatibleChromeAudio(filename: string): boolean {
+  const lower = filename.toLowerCase();
+  return (
+    /\b(ddp|e-?ac-?3|ac3|dd5\.?1|dts|truehd|atmos|flac)\b/i.test(lower) ||
+    /\b(hevc|x265|h\.?265)\b/i.test(lower)
+  );
+}
+
+function rankPlayableVideos(videos: ReturnType<typeof parseDirectoryEntry>[]) {
+  const filtered = videos.filter((v) => !/\bsample\b/i.test(v.name));
+  const list = filtered.length > 0 ? filtered : videos;
+
+  const qualityScore = (v: ReturnType<typeof parseDirectoryEntry>) => {
+    let s = 0;
+    if (v.extension === 'mp4') s += 500;
+    else if (v.extension === 'webm') s += 400;
+    else if (v.extension === 'mkv') s += 200;
+
+    if (!isLikelyIncompatibleChromeAudio(v.name)) s += 120;
+    if (/\b1080p\b/i.test(v.name)) s += 45;
+    else if (/\b720p\b/i.test(v.name)) s += 35;
+    else if (/\b2160p|4k\b/i.test(v.name)) s += 25;
+    if (/\b(x264|h\.?264|avc)\b/i.test(v.name)) s += 20;
+    if (/\b(aac|mp3|opus)\b/i.test(v.name)) s += 25;
+    return s;
+  };
+
+  return [...list].sort((a, b) => qualityScore(b) - qualityScore(a));
+}
+
+function matchEpisodeFile(
+  videos: ReturnType<typeof parseDirectoryEntry>[],
+  seasonNum: number,
+  episodeNum: number
+) {
+  const sPad = String(seasonNum).padStart(2, '0');
+  const ePad = String(episodeNum).padStart(2, '0');
+  const patterns = [
+    new RegExp(`\\bS0*${seasonNum}[\\s._-]*E0*${episodeNum}(?!\\d)`, 'i'),
+    new RegExp(`\\b${seasonNum}x0*${episodeNum}(?!\\d)`, 'i'),
+    new RegExp(`(?:^|[\\s._-])S${sPad}E${ePad}(?!\\d)`, 'i'),
+    new RegExp(`(?:^|[\\s._-])(?:ep?|episode)[\\s._-]*0*${episodeNum}(?!\\d)`, 'i'),
+  ];
+  const matches = videos.filter((v) => patterns.some((rx) => rx.test(v.name)));
+  return rankPlayableVideos(matches);
+}
+
+async function fetchFsPlusItemsCached(dirPath: string): Promise<ReturnType<typeof parseDirectoryEntry>[]> {
+  const cacheKey = `raw:${dirPath}`;
+  const cached = getCache<ReturnType<typeof parseDirectoryEntry>[]>(cacheKey);
+  if (cached) return cached;
+  const items = await fetchFsPlusItems(dirPath);
+  setCache(cacheKey, items, 900);
+  return items;
+}
+
+function getMovieYearBuckets(year: number | null): string[] {
+  if (!year || !Number.isFinite(year)) {
+    return ['2026/', '2025/', '2024/'];
+  }
+  if (year >= 2011 && year <= 2026) {
+    const buckets = [`${year}/`];
+    if (year - 1 >= 2011) buckets.push(`${year - 1}/`);
+    else if (year - 1 === 2010) buckets.push('2000-2010/');
+    if (year + 1 <= 2026) buckets.push(`${year + 1}/`);
+    return buckets;
+  }
+  if (year >= 2000 && year <= 2010) return ['2000-2010/'];
+  if (year >= 1900 && year <= 1999) return ['1900-1999/'];
+  return ['2026/', '2025/'];
+}
+
 export default async function handler(req: any, res: any) {
   if (req.method === 'OPTIONS') {
     res.statusCode = 200;
@@ -365,6 +499,184 @@ export default async function handler(req: any, res: any) {
   }
 
   try {
+    if (action === 'match') {
+      const title = getQueryParam(req, 'title').trim().slice(0, 200);
+      const yearRaw = parseInt(getQueryParam(req, 'year'), 10);
+      const year = Number.isFinite(yearRaw) && yearRaw >= 1900 && yearRaw <= 2035 ? yearRaw : null;
+      const tmdbRaw = parseInt(getQueryParam(req, 'tmdbId'), 10);
+      const tmdbId = Number.isFinite(tmdbRaw) && tmdbRaw > 0 ? tmdbRaw : null;
+      const isTv = getQueryParam(req, 'isTv') === 'true' || getQueryParam(req, 'isTv') === '1';
+      const isIndian = getQueryParam(req, 'isIndian') === 'true' || getQueryParam(req, 'isIndian') === '1';
+      const seasonRaw = parseInt(getQueryParam(req, 'season'), 10);
+      const episodeRaw = parseInt(getQueryParam(req, 'episode'), 10);
+      const season = Number.isFinite(seasonRaw) && seasonRaw >= 1 && seasonRaw <= 100 ? seasonRaw : 1;
+      const episode = Number.isFinite(episodeRaw) && episodeRaw >= 1 && episodeRaw <= 500 ? episodeRaw : 1;
+
+      if (!title && !tmdbId) {
+        return sendJson(res, 400, { success: false, found: false, error: 'Title or TMDb ID required.' });
+      }
+
+      const normQuery = normalizeTitleForMatch(title);
+      const queryTokens = normQuery.split(' ').filter(Boolean);
+      const cacheKey = `match:${isTv ? 'tv' : 'mv'}:${tmdbId || 0}:${normQuery}:${year || 0}:s${season}e${episode}`;
+      const cachedMatch = getCache<any>(cacheKey);
+      if (cachedMatch) {
+        return sendJson(
+          res,
+          200,
+          { ...cachedMatch, cached: true },
+          'public, s-maxage=300, stale-while-revalidate=600'
+        );
+      }
+
+      let bestFolder: ReturnType<typeof parseDirectoryEntry> | null = null;
+      let bestScore = 0;
+
+      if (isTv) {
+        const tvRoots = isIndian
+          ? [
+              '/TV-Series/Indian-Web-Shows/',
+              '/TV-Series/English/',
+              '/TV-Series/Korean/',
+              '/TV-Series/Japanese-Anime-Animated/',
+            ]
+          : [
+              '/TV-Series/English/',
+              '/TV-Series/Indian-Web-Shows/',
+              '/TV-Series/Korean/',
+              '/TV-Series/Japanese-Anime-Animated/',
+            ];
+        const settled = await Promise.allSettled(tvRoots.map((root) => fetchFsPlusItemsCached(root)));
+        for (const r of settled) {
+          if (r.status !== 'fulfilled') continue;
+          for (const item of r.value) {
+            if (item.type !== 'folder') continue;
+            const s = scoreDirectoryMatch(item, normQuery, queryTokens, year, tmdbId);
+            if (s > bestScore) {
+              bestScore = s;
+              bestFolder = item;
+            }
+          }
+        }
+      } else {
+        const movieCategories = isIndian
+          ? [
+              '/Movies/Hindi/',
+              '/Movies/South-Indian/',
+              '/Movies/Indian-Bangla/',
+              '/Movies/English/',
+              '/Movies/Asian/',
+              '/Movies/Foreign/',
+            ]
+          : [
+              '/Movies/English/',
+              '/Movies/Hindi/',
+              '/Movies/South-Indian/',
+              '/Movies/Asian/',
+              '/Movies/Foreign/',
+              '/Movies/Indian-Bangla/',
+            ];
+        const yearBuckets = getMovieYearBuckets(year);
+
+        for (const bucket of yearBuckets) {
+          const targetDirs = movieCategories.map((cat) => `${cat}${bucket}`);
+          const settled = await Promise.allSettled(targetDirs.map((dir) => fetchFsPlusItemsCached(dir)));
+          for (const r of settled) {
+            if (r.status !== 'fulfilled') continue;
+            for (const item of r.value) {
+              if (item.type !== 'folder' && item.type !== 'video') continue;
+              const s = scoreDirectoryMatch(item, normQuery, queryTokens, year, tmdbId);
+              if (s > bestScore) {
+                bestScore = s;
+                bestFolder = item;
+              }
+            }
+          }
+          if (bestScore >= 850) break;
+        }
+      }
+
+      if (!bestFolder || bestScore < 700) {
+        const missPayload = { success: true, found: false, canTranscodeMkv: false };
+        setCache(cacheKey, missPayload, 300);
+        return sendJson(res, 200, missPayload, 'public, s-maxage=180, stale-while-revalidate=300');
+      }
+
+      let chosenVideo: ReturnType<typeof parseDirectoryEntry> | null = null;
+      let chosenSubtitle: ReturnType<typeof parseDirectoryEntry> | null = null;
+      let alternates: ReturnType<typeof parseDirectoryEntry>[] = [];
+
+      if (bestFolder.type === 'video') {
+        chosenVideo = bestFolder;
+      } else if (isTv) {
+        const showContents = await fetchFsPlusItemsCached(bestFolder.href);
+        const seasonRx = new RegExp(`(?:season|s)[\\s._-]*0*${season}\\b`, 'i');
+        const seasonFolder = showContents.find((i) => i.type === 'folder' && seasonRx.test(i.name));
+        const targetItems = seasonFolder
+          ? await fetchFsPlusItemsCached(seasonFolder.href)
+          : showContents;
+
+        const folderVideos = targetItems.filter((i) => i.type === 'video');
+        const folderSubs = targetItems.filter((i) => i.type === 'subtitle');
+        const matchedEps = matchEpisodeFile(folderVideos, season, episode);
+
+        if (matchedEps.length > 0) {
+          chosenVideo = matchedEps[0];
+          alternates = matchedEps.slice(1, 4);
+        }
+
+        if (chosenVideo && folderSubs.length > 0) {
+          const epBase = chosenVideo.name.replace(/\.[^.]+$/, '').toLowerCase();
+          chosenSubtitle =
+            folderSubs.find((s) => s.name.replace(/\.[^.]+$/, '').toLowerCase() === epBase) ||
+            folderSubs.find((s) => new RegExp(`S0*${season}E0*${episode}(?!\\d)`, 'i').test(s.name)) ||
+            null;
+        }
+      } else {
+        const folderContents = await fetchFsPlusItemsCached(bestFolder.href);
+        const ranked = rankPlayableVideos(folderContents.filter((i) => i.type === 'video'));
+        const folderSubs = folderContents.filter((i) => i.type === 'subtitle');
+        if (ranked.length > 0) {
+          chosenVideo = ranked[0];
+          alternates = ranked.slice(1, 4);
+        }
+        if (chosenVideo && folderSubs.length > 0) {
+          const base = chosenVideo.name.replace(/\.[^.]+$/, '').toLowerCase();
+          chosenSubtitle =
+            folderSubs.find((s) => s.name.replace(/\.[^.]+$/, '').toLowerCase() === base) ||
+            folderSubs[0];
+        }
+      }
+
+      if (!chosenVideo || !chosenVideo.directUrl) {
+        const missPayload = { success: true, found: false, canTranscodeMkv: false };
+        setCache(cacheKey, missPayload, 300);
+        return sendJson(res, 200, missPayload, 'public, s-maxage=180, stale-while-revalidate=300');
+      }
+
+      const isMkv = chosenVideo.extension === 'mkv';
+      const needsAudioFix = isMkv && isLikelyIncompatibleChromeAudio(chosenVideo.name);
+
+      const payload = {
+        success: true,
+        found: true,
+        score: bestScore,
+        matchedFolder: bestFolder.displayName,
+        video: chosenVideo,
+        alternates,
+        subtitleUrl: chosenSubtitle
+          ? `/api/directory?action=subtitle&path=${encodeURIComponent(chosenSubtitle.href)}`
+          : null,
+        isMkv,
+        needsAudioFix,
+        canTranscodeMkv: false,
+        chromeStreamUrl: null,
+      };
+
+      setCache(cacheKey, payload, 900);
+      return sendJson(res, 200, payload, 'public, s-maxage=300, stale-while-revalidate=600');
+    }
+
     if (action === 'browse') {
       const rawPath = getQueryParam(req, 'path') || '/Movies/';
       const forceRefresh = getQueryParam(req, 'refresh') === 'true';
