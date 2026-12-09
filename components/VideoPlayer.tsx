@@ -78,6 +78,7 @@ const VideoPlayer: React.FC<VideoPlayerProps> = ({
   const [showAdGuardModal, setShowAdGuardModal] = useState<boolean>(false);
   const [failoverNotice, setFailoverNotice] = useState<string | null>(null);
   const [isFullscreen, setIsFullscreen] = useState<boolean>(false);
+  const [isForcedLandscape, setIsForcedLandscape] = useState<boolean>(false);
   const [controlsVisible, setControlsVisible] = useState<boolean>(true);
 
   // 8Stream / Multi-Audio HLS State
@@ -169,16 +170,51 @@ const VideoPlayer: React.FC<VideoPlayerProps> = ({
     } catch {}
   }, []);
 
-  // Listen to fullscreen changes across all modern browsers
+  const lockLandscapeOrientation = async (): Promise<boolean> => {
+    try {
+      const orientation = screen.orientation as ScreenOrientation & {
+        lock?: (orientation: string) => Promise<void>;
+      };
+      if (orientation && typeof orientation.lock === 'function') {
+        await orientation.lock('landscape');
+        return true;
+      }
+    } catch {
+      // Orientation lock blocked or unsupported (e.g. iOS Safari or desktop)
+    }
+    return false;
+  };
+
+  const unlockScreenOrientation = () => {
+    try {
+      const orientation = screen.orientation as ScreenOrientation & {
+        unlock?: () => void;
+      };
+      if (orientation && typeof orientation.unlock === 'function') {
+        orientation.unlock();
+      }
+    } catch {
+      // Ignore unlock errors
+    }
+  };
+
+  // Listen to fullscreen changes across all modern browsers and sync landscape orientation
   useEffect(() => {
     const handleFsChange = () => {
       const doc = document as any;
-      setIsFullscreen(Boolean(
+      const isNowFs = Boolean(
         doc.fullscreenElement || 
         doc.webkitFullscreenElement || 
         doc.mozFullScreenElement || 
         doc.msFullscreenElement
-      ));
+      );
+      setIsFullscreen(isNowFs);
+      if (isNowFs) {
+        lockLandscapeOrientation();
+      } else {
+        setIsForcedLandscape(false);
+        unlockScreenOrientation();
+      }
     };
     document.addEventListener('fullscreenchange', handleFsChange);
     document.addEventListener('webkitfullscreenchange', handleFsChange);
@@ -189,8 +225,25 @@ const VideoPlayer: React.FC<VideoPlayerProps> = ({
       document.removeEventListener('webkitfullscreenchange', handleFsChange);
       document.removeEventListener('mozfullscreenchange', handleFsChange);
       document.removeEventListener('MSFullscreenChange', handleFsChange);
+      unlockScreenOrientation();
     };
   }, []);
+
+  // Automatically release CSS forced-landscape if device physically rotates to real landscape
+  useEffect(() => {
+    if (!isForcedLandscape) return;
+    const handleResize = () => {
+      if (window.innerWidth > window.innerHeight) {
+        setIsForcedLandscape(false);
+      }
+    };
+    window.addEventListener('resize', handleResize);
+    window.addEventListener('orientationchange', handleResize);
+    return () => {
+      window.removeEventListener('resize', handleResize);
+      window.removeEventListener('orientationchange', handleResize);
+    };
+  }, [isForcedLandscape]);
 
   const tmdbId = getMovieTmdbId(movie);
   const anilistId = getMovieAnilistId(movie);
@@ -765,35 +818,63 @@ const VideoPlayer: React.FC<VideoPlayerProps> = ({
     handleSelectServer(playable[nextIdx].id);
   };
 
-  const toggleFullscreen = () => {
+  const toggleFullscreen = async () => {
     const elem = containerRef.current as any;
     const doc = document as any;
-    const isFs = Boolean(
+    const isNativeFs = Boolean(
       doc.fullscreenElement || 
       doc.webkitFullscreenElement || 
       doc.mozFullScreenElement || 
       doc.msFullscreenElement
     );
 
-    if (!isFs) {
-      if (elem?.requestFullscreen) {
-        elem.requestFullscreen().catch(() => {});
-      } else if (elem?.webkitRequestFullscreen) {
-        elem.webkitRequestFullscreen();
-      } else if (elem?.mozRequestFullScreen) {
-        elem.mozRequestFullScreen();
-      } else if (elem?.msRequestFullscreen) {
-        elem.msRequestFullscreen();
+    if (!isNativeFs && !isForcedLandscape) {
+      let enteredNativeFs = false;
+      try {
+        if (elem?.requestFullscreen) {
+          await elem.requestFullscreen();
+          enteredNativeFs = true;
+        } else if (elem?.webkitRequestFullscreen) {
+          await Promise.resolve(elem.webkitRequestFullscreen());
+          enteredNativeFs = true;
+        } else if (elem?.mozRequestFullScreen) {
+          await Promise.resolve(elem.mozRequestFullScreen());
+          enteredNativeFs = true;
+        } else if (elem?.msRequestFullscreen) {
+          await Promise.resolve(elem.msRequestFullscreen());
+          enteredNativeFs = true;
+        }
+      } catch {
+        enteredNativeFs = false;
+      }
+
+      // Automatically lock screen to landscape when entering fullscreen
+      const lockedLandscape = await lockLandscapeOrientation();
+
+      // Fallback: if browser/iOS doesn't support orientation.lock while in portrait, rotate player cleanly to landscape
+      if (!lockedLandscape && window.innerHeight > window.innerWidth) {
+        setIsForcedLandscape(true);
+      } else if (!enteredNativeFs && !lockedLandscape) {
+        const vid = videoRef.current as (HTMLVideoElement & { webkitEnterFullscreen?: () => void }) | null;
+        if (vid?.webkitEnterFullscreen) {
+          try {
+            vid.webkitEnterFullscreen();
+          } catch {}
+        }
       }
     } else {
-      if (doc.exitFullscreen) {
-        doc.exitFullscreen().catch(() => {});
-      } else if (doc.webkitExitFullscreen) {
-        doc.webkitExitFullscreen();
-      } else if (doc.mozCancelFullScreen) {
-        doc.mozCancelFullScreen();
-      } else if (doc.msExitFullscreen) {
-        doc.msExitFullscreen();
+      setIsForcedLandscape(false);
+      unlockScreenOrientation();
+      if (isNativeFs) {
+        if (doc.exitFullscreen) {
+          doc.exitFullscreen().catch(() => {});
+        } else if (doc.webkitExitFullscreen) {
+          doc.webkitExitFullscreen();
+        } else if (doc.mozCancelFullScreen) {
+          doc.mozCancelFullScreen();
+        } else if (doc.msExitFullscreen) {
+          doc.msExitFullscreen();
+        }
       }
     }
   };
@@ -840,12 +921,23 @@ const VideoPlayer: React.FC<VideoPlayerProps> = ({
     setTimeout(() => setSkipFeedback(null), 550);
   };
 
-  const seekToClientX = (clientX: number) => {
+  const getProgressRatioFromPointer = (clientX: number, clientY: number): number | null => {
     const bar = progressBarRef.current;
-    const vid = videoRef.current;
-    if (!bar || !vid || !Number.isFinite(vid.duration) || vid.duration <= 0) return;
+    if (!bar) return null;
     const rect = bar.getBoundingClientRect();
-    const ratio = Math.max(0, Math.min(1, (clientX - rect.left) / rect.width));
+    if (isForcedLandscape) {
+      if (rect.height <= 0) return null;
+      return Math.max(0, Math.min(1, (clientY - rect.top) / rect.height));
+    }
+    if (rect.width <= 0) return null;
+    return Math.max(0, Math.min(1, (clientX - rect.left) / rect.width));
+  };
+
+  const seekToPointer = (clientX: number, clientY: number) => {
+    const vid = videoRef.current;
+    if (!vid || !Number.isFinite(vid.duration) || vid.duration <= 0) return;
+    const ratio = getProgressRatioFromPointer(clientX, clientY);
+    if (ratio === null) return;
     const target = ratio * vid.duration;
     vid.currentTime = target;
     setCurrentTime(target);
@@ -917,8 +1009,10 @@ const VideoPlayer: React.FC<VideoPlayerProps> = ({
   useEffect(() => {
     if (!isScrubbing) return;
     const onMove = (e: MouseEvent | TouchEvent) => {
-      const clientX = 'touches' in e ? e.touches[0]?.clientX : e.clientX;
-      if (typeof clientX === 'number') seekToClientX(clientX);
+      const point = 'touches' in e ? e.touches[0] : e;
+      if (point && typeof point.clientX === 'number' && typeof point.clientY === 'number') {
+        seekToPointer(point.clientX, point.clientY);
+      }
     };
     const onUp = () => setIsScrubbing(false);
     window.addEventListener('mousemove', onMove);
@@ -931,7 +1025,7 @@ const VideoPlayer: React.FC<VideoPlayerProps> = ({
       window.removeEventListener('touchmove', onMove);
       window.removeEventListener('touchend', onUp);
     };
-  }, [isScrubbing]);
+  }, [isScrubbing, isForcedLandscape]);
 
   // Keyboard controls (Space/K play-pause, Left/Right seek 10s, M mute, C captions, F fullscreen, N next server, Esc close)
   useEffect(() => {
@@ -948,6 +1042,9 @@ const VideoPlayer: React.FC<VideoPlayerProps> = ({
           setShowServerModal(false);
         } else if (showEpisodesModal) {
           setShowEpisodesModal(false);
+        } else if (isForcedLandscape) {
+          setIsForcedLandscape(false);
+          unlockScreenOrientation();
         } else if (!document.fullscreenElement) {
           onClose();
         }
@@ -972,7 +1069,7 @@ const VideoPlayer: React.FC<VideoPlayerProps> = ({
     };
     window.addEventListener('keydown', handleKeyDown);
     return () => window.removeEventListener('keydown', handleKeyDown);
-  }, [onClose, activeServerIndex, servers, activeServer.type, showSettingsMenu, showServerModal, showEpisodesModal, subtitlesEnabled]);
+  }, [onClose, activeServerIndex, servers, activeServer.type, showSettingsMenu, showServerModal, showEpisodesModal, subtitlesEnabled, isForcedLandscape]);
 
   const handlePrevEpisode = () => {
     if (episode > 1) {
@@ -994,6 +1091,7 @@ const VideoPlayer: React.FC<VideoPlayerProps> = ({
   const progressPercent = duration > 0 && Number.isFinite(duration) ? Math.min(100, (currentTime / duration) * 100) : 0;
   const bufferedPercent = duration > 0 && Number.isFinite(duration) ? Math.min(100, (bufferedEnd / duration) * 100) : 0;
   const hasSubtitles = Boolean((activeServer.subtitleUrl || movie.subtitleUrl || '').trim());
+  const isEffectivelyFullscreen = isFullscreen || isForcedLandscape;
   const rawDownloadUrl =
     activeServer.id === 'fsplus-direct'
       ? (activeServer.rawDirectUrl || activeServer.url || getStreamRipUrl(movie, season, episode))
@@ -1005,7 +1103,11 @@ const VideoPlayer: React.FC<VideoPlayerProps> = ({
       onMouseMove={resetControlsTimer}
       onClick={resetControlsTimer}
       onTouchStart={resetControlsTimer}
-      className="fixed inset-0 z-[200] bg-black text-white select-none overflow-hidden animate-in fade-in duration-300"
+      className={
+        isForcedLandscape
+          ? 'fixed top-1/2 left-1/2 -translate-x-1/2 -translate-y-1/2 w-[100dvh] h-[100dvw] rotate-90 origin-center z-[200] bg-black text-white select-none overflow-hidden'
+          : 'fixed inset-0 z-[200] bg-black text-white select-none overflow-hidden animate-in fade-in duration-300'
+      }
     >
       {/* Toast Alert for server switches */}
       {failoverNotice && (
@@ -1757,7 +1859,9 @@ const VideoPlayer: React.FC<VideoPlayerProps> = ({
               }`}
             >
               <div
-                className={`flex items-center justify-center gap-12 sm:gap-20 md:gap-24 ${
+                className={`flex items-center justify-center ${
+                  isForcedLandscape ? 'gap-20' : 'gap-10 sm:gap-20 md:gap-24'
+                } ${
                   showOverlayControls ? 'pointer-events-auto' : 'pointer-events-none'
                 }`}
               >
@@ -1952,13 +2056,40 @@ const VideoPlayer: React.FC<VideoPlayerProps> = ({
                 );
               })()}
 
-            {/* BOTTOM THEATER CONTROL BAR (Exact reference layout: Full-width Red Scrubber + Single Clean Row) */}
+            {/* BOTTOM THEATER CONTROL BAR (Exact reference layout in landscape + clean zero-overlap layout in portrait) */}
             <div
               onClick={(e) => e.stopPropagation()}
-              className={`absolute bottom-0 left-0 right-0 z-30 bg-gradient-to-t from-black/95 via-black/75 to-transparent pt-14 pb-3 sm:pb-4 px-3 sm:px-5 transition-opacity duration-200 ${
+              className={`absolute bottom-0 left-0 right-0 z-30 bg-gradient-to-t from-black/95 via-black/75 to-transparent pt-12 pb-[max(0.75rem,env(safe-area-inset-bottom))] sm:pb-4 px-3 sm:px-5 transition-opacity duration-200 ${
                 showOverlayControls ? 'opacity-100 pointer-events-auto' : 'opacity-0 pointer-events-none'
               }`}
             >
+              {/* Portrait-only Title & Timecode Row above scrub bar so controls below never collide */}
+              {!isForcedLandscape && (
+                <div className="flex sm:hidden items-center justify-between gap-3 px-0.5 mb-1.5">
+                  <div className="flex items-center gap-1.5 min-w-0">
+                    <span className="text-xs font-semibold text-white truncate tracking-tight">
+                      {movie.title}
+                    </span>
+                    {isSeries && (
+                      <span className="text-[11px] font-medium text-white/60 tabular-nums whitespace-nowrap shrink-0">
+                        S{season} · E{episode}
+                      </span>
+                    )}
+                  </div>
+                  <span className="text-xs font-medium text-white/90 tabular-nums whitespace-nowrap shrink-0">
+                    {formatPlayerTime(currentTime)}
+                    {duration > 0 && Number.isFinite(duration) ? (
+                      <>
+                        <span className="text-white/45 mx-1">/</span>
+                        <span className="text-white/75">{formatPlayerTime(duration)}</span>
+                      </>
+                    ) : useChromeMkvFix ? (
+                      <span className="text-white/50 ml-1.5 text-[10px]">Live AAC</span>
+                    ) : null}
+                  </span>
+                </div>
+              )}
+
               {/* Full-width Crisp Red Seek Progress Bar */}
               <div
                 ref={progressBarRef}
@@ -1970,17 +2101,16 @@ const VideoPlayer: React.FC<VideoPlayerProps> = ({
                 tabIndex={0}
                 onMouseDown={(e) => {
                   setIsScrubbing(true);
-                  seekToClientX(e.clientX);
+                  seekToPointer(e.clientX, e.clientY);
                 }}
                 onTouchStart={(e) => {
                   setIsScrubbing(true);
-                  if (e.touches[0]) seekToClientX(e.touches[0].clientX);
+                  if (e.touches[0]) seekToPointer(e.touches[0].clientX, e.touches[0].clientY);
                 }}
                 onMouseMove={(e) => {
-                  const bar = progressBarRef.current;
-                  if (!bar || !duration || !Number.isFinite(duration)) return;
-                  const rect = bar.getBoundingClientRect();
-                  const ratio = Math.max(0, Math.min(1, (e.clientX - rect.left) / rect.width));
+                  if (!duration || !Number.isFinite(duration)) return;
+                  const ratio = getProgressRatioFromPointer(e.clientX, e.clientY);
+                  if (ratio === null) return;
                   setHoverProgress({ percent: ratio * 100, time: ratio * duration });
                 }}
                 onMouseLeave={() => setHoverProgress(null)}
@@ -2019,14 +2149,20 @@ const VideoPlayer: React.FC<VideoPlayerProps> = ({
                 )}
               </div>
 
-              {/* Single Clean Control Row: [Left: Play, Volume, Time] · [Center: Title] · [Right: Chat, Servers, Episodes/PiP, CC, Settings, Fullscreen] */}
-              <div className="grid grid-cols-[1fr_auto_1fr] items-center gap-2">
+              {/* Control Row: Flex space-between in Portrait (< sm); 3-column Grid in Landscape / Forced-Landscape */}
+              <div
+                className={
+                  isForcedLandscape
+                    ? 'grid grid-cols-[1fr_auto_1fr] items-center gap-2'
+                    : 'flex items-center justify-between gap-1 sm:grid sm:grid-cols-[1fr_auto_1fr] sm:gap-2'
+                }
+              >
                 {/* Left Cluster */}
-                <div className="flex items-center gap-1 sm:gap-2 min-w-0">
+                <div className="flex items-center gap-0.5 sm:gap-2 shrink-0 min-w-0">
                   <button
                     type="button"
                     onClick={togglePlayPause}
-                    className="min-w-[40px] min-h-[40px] flex items-center justify-center text-white hover:text-white/80 transition active:scale-90 shrink-0"
+                    className="min-w-[38px] min-h-[40px] sm:min-w-[40px] flex items-center justify-center text-white hover:text-white/80 transition active:scale-90 shrink-0"
                     title={isPlaying ? 'Pause (Space)' : 'Play (Space)'}
                     aria-label={isPlaying ? 'Pause' : 'Play'}
                   >
@@ -2042,7 +2178,7 @@ const VideoPlayer: React.FC<VideoPlayerProps> = ({
                     <button
                       type="button"
                       onClick={toggleMute}
-                      className="min-w-[40px] min-h-[40px] flex items-center justify-center text-white hover:text-white/80 transition active:scale-90"
+                      className="min-w-[38px] min-h-[40px] sm:min-w-[40px] flex items-center justify-center text-white hover:text-white/80 transition active:scale-90"
                       title={isMuted ? 'Unmute (M)' : 'Mute (M)'}
                       aria-label={isMuted ? 'Unmute' : 'Mute'}
                     >
@@ -2069,8 +2205,12 @@ const VideoPlayer: React.FC<VideoPlayerProps> = ({
                     </div>
                   </div>
 
-                  {/* Clean Tabular Timecode (00:06 / 2:25:13) */}
-                  <span className="text-xs sm:text-sm font-medium text-white/90 tabular-nums whitespace-nowrap ml-1">
+                  {/* Clean Tabular Timecode (Landscape / Desktop / Forced-Landscape) */}
+                  <span
+                    className={`${
+                      isForcedLandscape ? 'inline-flex' : 'hidden sm:inline-flex'
+                    } items-center text-xs sm:text-sm font-medium text-white/90 tabular-nums whitespace-nowrap ml-1`}
+                  >
                     {formatPlayerTime(currentTime)}
                     {duration > 0 && Number.isFinite(duration) ? (
                       <>
@@ -2083,9 +2223,17 @@ const VideoPlayer: React.FC<VideoPlayerProps> = ({
                   </span>
                 </div>
 
-                {/* Center: Crisp Movie Title */}
-                <div className="hidden sm:flex items-center justify-center gap-2 min-w-0 px-2">
-                  <span className="text-sm md:text-base font-semibold text-white truncate max-w-[28vw] md:max-w-[36vw] tracking-tight">
+                {/* Center: Crisp Movie Title (Landscape / Desktop / Forced-Landscape) */}
+                <div
+                  className={`${
+                    isForcedLandscape ? 'flex' : 'hidden sm:flex'
+                  } items-center justify-center gap-2 min-w-0 px-2`}
+                >
+                  <span
+                    className={`text-sm md:text-base font-semibold text-white truncate tracking-tight ${
+                      isForcedLandscape ? 'max-w-[36dvh]' : 'max-w-[32vw] md:max-w-[36vw]'
+                    }`}
+                  >
                     {movie.title}
                   </span>
                   {isSeries && (
@@ -2096,12 +2244,14 @@ const VideoPlayer: React.FC<VideoPlayerProps> = ({
                 </div>
 
                 {/* Right Cluster: Clean Monochrome Icon Row matching Reference Screenshot */}
-                <div className="flex items-center justify-end gap-0.5 sm:gap-1.5">
+                <div className="flex items-center justify-end gap-0.5 sm:gap-1.5 shrink-0">
                   {onOpenChat && (
                     <button
                       type="button"
                       onClick={onOpenChat}
-                      className="min-w-[40px] min-h-[40px] hidden xs:flex items-center justify-center text-white/85 hover:text-white transition active:scale-90"
+                      className={`min-w-[38px] min-h-[40px] sm:min-w-[40px] ${
+                        isForcedLandscape ? 'flex' : 'hidden sm:flex'
+                      } items-center justify-center text-white/85 hover:text-white transition active:scale-90`}
                       title="Live Chat"
                       aria-label="Live Chat"
                     >
@@ -2113,7 +2263,7 @@ const VideoPlayer: React.FC<VideoPlayerProps> = ({
                   <button
                     type="button"
                     onClick={() => setShowServerModal(true)}
-                    className="min-w-[40px] min-h-[40px] flex items-center justify-center text-white/85 hover:text-white transition active:scale-90"
+                    className="min-w-[38px] min-h-[40px] sm:min-w-[40px] flex items-center justify-center text-white/85 hover:text-white transition active:scale-90"
                     title={`Switch Server (${activeServer.name})`}
                     aria-label="Switch Server"
                   >
@@ -2128,7 +2278,7 @@ const VideoPlayer: React.FC<VideoPlayerProps> = ({
                         setForceSeriesMode(true);
                         setShowEpisodesModal(true);
                       }}
-                      className="min-w-[40px] min-h-[40px] flex items-center justify-center text-white/85 hover:text-white transition active:scale-90"
+                      className="min-w-[38px] min-h-[40px] sm:min-w-[40px] flex items-center justify-center text-white/85 hover:text-white transition active:scale-90"
                       title={`Episodes (S${season}:E${episode})`}
                       aria-label="Episodes"
                     >
@@ -2138,7 +2288,9 @@ const VideoPlayer: React.FC<VideoPlayerProps> = ({
                     <button
                       type="button"
                       onClick={togglePictureInPicture}
-                      className="min-w-[40px] min-h-[40px] hidden sm:flex items-center justify-center text-white/85 hover:text-white transition active:scale-90"
+                      className={`min-w-[38px] min-h-[40px] sm:min-w-[40px] ${
+                        isForcedLandscape ? 'flex' : 'hidden sm:flex'
+                      } items-center justify-center text-white/85 hover:text-white transition active:scale-90`}
                       title="Picture-in-Picture"
                       aria-label="Picture-in-Picture"
                     >
@@ -2150,7 +2302,7 @@ const VideoPlayer: React.FC<VideoPlayerProps> = ({
                   <button
                     type="button"
                     onClick={toggleSubtitles}
-                    className={`min-w-[40px] min-h-[40px] flex items-center justify-center transition active:scale-90 relative ${
+                    className={`min-w-[38px] min-h-[40px] sm:min-w-[40px] flex items-center justify-center transition active:scale-90 relative ${
                       hasSubtitles && subtitlesEnabled ? 'text-white' : 'text-white/55 hover:text-white/85'
                     }`}
                     title={hasSubtitles ? (subtitlesEnabled ? 'Disable Subtitles (C)' : 'Enable Subtitles (C)') : 'No subtitles attached'}
@@ -2166,7 +2318,7 @@ const VideoPlayer: React.FC<VideoPlayerProps> = ({
                   <button
                     type="button"
                     onClick={() => setShowSettingsMenu((prev) => !prev)}
-                    className={`min-w-[40px] min-h-[40px] flex items-center justify-center transition active:scale-90 ${
+                    className={`min-w-[38px] min-h-[40px] sm:min-w-[40px] flex items-center justify-center transition active:scale-90 ${
                       showSettingsMenu ? 'text-white rotate-45' : 'text-white/85 hover:text-white'
                     }`}
                     title="Player Settings"
@@ -2175,15 +2327,15 @@ const VideoPlayer: React.FC<VideoPlayerProps> = ({
                     <Settings className="w-5 h-5 stroke-[1.9] transition-transform duration-200" />
                   </button>
 
-                  {/* Fullscreen Toggle */}
+                  {/* Fullscreen Toggle (Auto-locks to Landscape) */}
                   <button
                     type="button"
                     onClick={toggleFullscreen}
-                    className="min-w-[40px] min-h-[40px] flex items-center justify-center text-white/85 hover:text-white transition active:scale-90"
-                    title={isFullscreen ? 'Exit Fullscreen (F)' : 'Fullscreen (F)'}
-                    aria-label={isFullscreen ? 'Exit Fullscreen' : 'Fullscreen'}
+                    className="min-w-[38px] min-h-[40px] sm:min-w-[40px] flex items-center justify-center text-white/85 hover:text-white transition active:scale-90"
+                    title={isEffectivelyFullscreen ? 'Exit Fullscreen (F)' : 'Fullscreen Landscape (F)'}
+                    aria-label={isEffectivelyFullscreen ? 'Exit Fullscreen' : 'Fullscreen Landscape'}
                   >
-                    {isFullscreen ? (
+                    {isEffectivelyFullscreen ? (
                       <Minimize2 className="w-5 h-5 stroke-[1.9]" />
                     ) : (
                       <Maximize2 className="w-5 h-5 stroke-[1.9]" />
@@ -2218,7 +2370,7 @@ const VideoPlayer: React.FC<VideoPlayerProps> = ({
       {showSettingsMenu && (
         <div
           onClick={(e) => e.stopPropagation()}
-          className={`fixed z-[75] w-72 sm:w-80 max-h-[75vh] overflow-y-auto bg-[#141414]/95 backdrop-blur-xl border border-white/15 rounded-2xl shadow-2xl p-2 space-y-1 text-xs animate-in fade-in duration-150 ${
+          className={`absolute z-[75] w-72 sm:w-80 max-h-[75%] overflow-y-auto bg-[#141414]/95 backdrop-blur-xl border border-white/15 rounded-2xl shadow-2xl p-2 space-y-1 text-xs animate-in fade-in duration-150 ${
             isCustomTheaterVideo
               ? 'bottom-20 right-3 sm:right-6'
               : 'top-16 left-3 sm:left-6'
