@@ -576,6 +576,7 @@ export interface StreamServer {
   isMkv?: boolean;
   needsAudioFix?: boolean;
   canTranscodeMkv?: boolean;
+  durationSeconds?: number | null;
 }
 
 /**

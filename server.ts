@@ -2842,6 +2842,10 @@ Recommend exactly ONE great movie they would love. Provide response in format:
         HAS_FFMPEG && isMkv
           ? `/api/directory/stream?path=${encodeURIComponent(chosenVideo.href)}`
           : null;
+      const durationSeconds =
+        isMkv && chosenVideo.directUrl
+          ? await probeRemoteMediaDuration(chosenVideo.directUrl, FS_PLUS_ORIGIN)
+          : null;
 
       const payload = {
         success: true,
@@ -2857,6 +2861,7 @@ Recommend exactly ONE great movie they would love. Provide response in format:
         needsAudioFix,
         canTranscodeMkv: HAS_FFMPEG,
         chromeStreamUrl,
+        durationSeconds,
       };
 
       setApiCache(matchCacheKey, payload, 900);
@@ -3003,6 +3008,59 @@ Recommend exactly ONE great movie they would love. Provide response in format:
       return false;
     }
   })();
+
+  async function probeRemoteMediaDuration(rawUrl: string, expectedOrigin: string): Promise<number | null> {
+    if (!HAS_FFPROBE) return null;
+    let parsedUrl: URL;
+    try {
+      parsedUrl = new URL(rawUrl);
+    } catch {
+      return null;
+    }
+    if (parsedUrl.origin !== expectedOrigin) return null;
+
+    const cacheKey = `media_dur:${parsedUrl.toString()}`;
+    const cached = getApiCache<number>(cacheKey);
+    if (typeof cached === "number") return cached;
+
+    return new Promise((resolve) => {
+      const ff = spawn(
+        "ffprobe",
+        ["-v", "error", "-show_entries", "format=duration", "-of", "json", parsedUrl.toString()],
+        { shell: false, stdio: ["ignore", "pipe", "ignore"] }
+      );
+      let stdout = "";
+      const timer = setTimeout(() => {
+        try { ff.kill("SIGKILL"); } catch {}
+        resolve(null);
+      }, 4000);
+
+      ff.stdout.on("data", (chunk: Buffer) => {
+        stdout += chunk.toString("utf8");
+        if (stdout.length > 16384) {
+          try { ff.kill("SIGKILL"); } catch {}
+        }
+      });
+      ff.on("error", () => {
+        clearTimeout(timer);
+        resolve(null);
+      });
+      ff.on("close", () => {
+        clearTimeout(timer);
+        try {
+          const parsed = JSON.parse(stdout);
+          const dur = parseFloat(parsed?.format?.duration);
+          if (Number.isFinite(dur) && dur > 0 && dur < 86400) {
+            const rounded = Math.round(dur);
+            setApiCache(cacheKey, rounded, 1800);
+            resolve(rounded);
+            return;
+          }
+        } catch {}
+        resolve(null);
+      });
+    });
+  }
 
   function decodeHtmlEntities(str: string): string {
     return String(str || "")
@@ -3188,6 +3246,7 @@ Recommend exactly ONE great movie they would love. Provide response in format:
     audioTracks: GhuriAudioTrackInfo[];
     needsAudioFix: boolean;
     needsVideoTranscode: boolean;
+    durationSeconds: number | null;
   }
 
   const LANG_CODE_LABELS: Record<string, string> = {
@@ -3223,7 +3282,7 @@ Recommend exactly ONE great movie they would love. Provide response in format:
         "ffprobe",
         [
           "-v", "error",
-          "-show_entries", "stream=index,codec_type,codec_name,channels:stream_tags=language,title",
+          "-show_entries", "format=duration:stream=index,codec_type,codec_name,channels:stream_tags=language,title",
           "-of", "json",
           targetUrl,
         ],
@@ -3252,6 +3311,8 @@ Recommend exactly ONE great movie they would love. Provide response in format:
         clearTimeout(timer);
         try {
           const parsed = JSON.parse(stdout);
+          const rawDur = parseFloat(parsed?.format?.duration);
+          const durationSeconds = Number.isFinite(rawDur) && rawDur > 0 && rawDur < 86400 ? Math.round(rawDur) : null;
           const streams: any[] = Array.isArray(parsed?.streams) ? parsed.streams : [];
           let videoCodec = "h264";
           const audioTracks: GhuriAudioTrackInfo[] = [];
@@ -3292,6 +3353,7 @@ Recommend exactly ONE great movie they would love. Provide response in format:
             audioTracks,
             needsAudioFix,
             needsVideoTranscode,
+            durationSeconds,
           };
           setApiCache(cacheKey, info, 1800);
           resolve(info);
@@ -3358,14 +3420,15 @@ Recommend exactly ONE great movie they would love. Provide response in format:
     const shouldDefaultRemux =
       HAS_FFMPEG && (needsAudioFix || needsVideoTranscode || (isMkv && preferredAudioTrack > 0));
 
-    const directProxyUrl = `/api/ghuri/stream?path=${encodeURIComponent(params.videoPath)}`;
+    const directProxyUrl = `/api/ghuri?action=stream&path=${encodeURIComponent(params.videoPath)}`;
     const transcodeQs = new URLSearchParams({
+      action: "stream",
       path: params.videoPath,
       transcode: "1",
       audioTrack: String(preferredAudioTrack),
     });
     if (needsVideoTranscode) transcodeQs.set("transcodeVideo", "true");
-    const transcodeStreamUrl = HAS_FFMPEG ? `/api/ghuri/stream?${transcodeQs.toString()}` : null;
+    const transcodeStreamUrl = HAS_FFMPEG ? `/api/ghuri?${transcodeQs.toString()}` : null;
 
     return {
       success: true,
@@ -3382,6 +3445,7 @@ Recommend exactly ONE great movie they would love. Provide response in format:
       extension,
       sizeBytes: reach.sizeBytes,
       sizeFormatted: formatGhuriBytes(reach.sizeBytes),
+      durationSeconds: probe?.durationSeconds ?? null,
       isMkv,
       needsAudioFix: shouldDefaultRemux,
       needsVideoTranscode,
@@ -3566,17 +3630,17 @@ Recommend exactly ONE great movie they would love. Provide response in format:
   }
 
   // 1. Search Ghuri catalog (Movies + TV Series)
-  apiRouter.get("/ghuri/search", async (req: express.Request, res: express.Response) => {
+  const handleGhuriSearch = async (req: express.Request, res: express.Response) => {
     const q = typeof req.query.q === "string" ? req.query.q.trim().slice(0, 80) : "";
     if (q.length < 2) {
       return res.json({ success: true, query: q, results: [] });
     }
     const results = await searchGhuriCatalog(q);
     res.json({ success: true, query: q, results });
-  });
+  };
 
   // 2. Auto-match movie or TV episode on Ghuri (prefers Hindi Dubbed / Dual Audio)
-  apiRouter.get("/ghuri/match", async (req: express.Request, res: express.Response) => {
+  const handleGhuriMatch = async (req: express.Request, res: express.Response) => {
     try {
       const title = typeof req.query.title === "string" ? req.query.title.trim().slice(0, 200) : "";
       const yearRaw = typeof req.query.year === "string" ? parseInt(req.query.year, 10) : NaN;
@@ -3654,10 +3718,10 @@ Recommend exactly ONE great movie they would love. Provide response in format:
       console.error("[Ghuri Match] Error:", err.message);
       res.status(502).json({ success: false, found: false, error: "Could not reach Ghuri server right now." });
     }
-  });
+  };
 
   // 3. Resolve a manually selected Ghuri search item (from Server Picker inline search)
-  apiRouter.get("/ghuri/resolve", async (req: express.Request, res: express.Response) => {
+  const handleGhuriResolve = async (req: express.Request, res: express.Response) => {
     try {
       const type = req.query.type === "tv" ? "tv" : "movie";
       const title = typeof req.query.title === "string" ? req.query.title.trim().slice(0, 200) : "Ghuri Video";
@@ -3692,10 +3756,10 @@ Recommend exactly ONE great movie they would love. Provide response in format:
       console.error("[Ghuri Resolve] Error:", err.message);
       res.status(502).json({ success: false, found: false, error: "Failed to resolve Ghuri stream." });
     }
-  });
+  };
 
   // 4. HTTPS Stream Proxy & Live Audio-Track / MKV Remuxer for Ghuri (avoids Mixed-Content blocks + enables Range seeking)
-  apiRouter.get("/ghuri/stream", (req: express.Request, res: express.Response) => {
+  const handleGhuriStream = (req: express.Request, res: express.Response) => {
     const rawPath = typeof req.query.path === "string" ? req.query.path : "";
     const normalized = sanitizeGhuriVideoPath(rawPath);
     if (!normalized) {
@@ -3856,7 +3920,23 @@ Recommend exactly ONE great movie they would love. Provide response in format:
     upstreamReq.on("error", () => {
       if (!res.headersSent) res.status(502).send("Could not connect to Ghuri server.");
     });
+  };
+
+  // Unified query-action endpoint (matches Vercel /api/ghuri.ts directly)
+  apiRouter.get("/ghuri", async (req, res) => {
+    const action = typeof req.query.action === "string" ? req.query.action.trim().toLowerCase() : "";
+    if (action === "search") return handleGhuriSearch(req, res);
+    if (action === "match") return handleGhuriMatch(req, res);
+    if (action === "resolve") return handleGhuriResolve(req, res);
+    if (action === "stream") return handleGhuriStream(req, res);
+    return res.status(404).json({ success: false, error: "Unknown Ghuri action." });
   });
+
+  // Path-based Ghuri routes for backward compatibility
+  apiRouter.get("/ghuri/search", handleGhuriSearch);
+  apiRouter.get("/ghuri/match", handleGhuriMatch);
+  apiRouter.get("/ghuri/resolve", handleGhuriResolve);
+  apiRouter.get("/ghuri/stream", handleGhuriStream);
 
   // Mount API Router
   app.use("/api", apiRouter);

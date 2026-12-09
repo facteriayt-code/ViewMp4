@@ -156,6 +156,10 @@ const VideoPlayer: React.FC<VideoPlayerProps> = ({
   const [isScrubbing, setIsScrubbing] = useState<boolean>(false);
   const [hoverProgress, setHoverProgress] = useState<{ percent: number; time: number } | null>(null);
   const [skipFeedback, setSkipFeedback] = useState<'back' | 'forward' | null>(null);
+  const [remuxSeekOffset, setRemuxSeekOffset] = useState<number>(0);
+  const [scrubPreviewTime, setScrubPreviewTime] = useState<number | null>(null);
+  const scrubTargetRef = useRef<number | null>(null);
+  const pendingNativeSeekRef = useRef<number | null>(null);
   const progressBarRef = useRef<HTMLDivElement | null>(null);
 
   const controlsTimeoutRef = useRef<NodeJS.Timeout | null>(null);
@@ -306,6 +310,7 @@ const VideoPlayer: React.FC<VideoPlayerProps> = ({
         isMkv: Boolean(ghuriMatch.isMkv),
         needsAudioFix: Boolean(ghuriMatch.needsAudioFix),
         canTranscodeMkv: Boolean(ghuriMatch.canTranscodeMkv),
+        durationSeconds: ghuriMatch.durationSeconds ?? null,
       };
     }
 
@@ -385,6 +390,7 @@ const VideoPlayer: React.FC<VideoPlayerProps> = ({
         isMkv: Boolean(directoryMatch.isMkv),
         needsAudioFix: Boolean(directoryMatch.needsAudioFix),
         canTranscodeMkv: Boolean(directoryMatch.canTranscodeMkv),
+        durationSeconds: directoryMatch.durationSeconds ?? null,
       };
     }
 
@@ -473,6 +479,10 @@ const VideoPlayer: React.FC<VideoPlayerProps> = ({
     setGhuriUseRemux(false);
     setGhuriForceVideoTranscode(false);
     setGhuriAudioTrack(0);
+    setRemuxSeekOffset(0);
+    setScrubPreviewTime(null);
+    scrubTargetRef.current = null;
+    pendingNativeSeekRef.current = null;
     setGhuriMatchStatus('checking');
     ghuriStatusRef.current = 'checking';
 
@@ -759,6 +769,7 @@ const VideoPlayer: React.FC<VideoPlayerProps> = ({
         return getGhuriStreamUrl(activeServer.ghuriVideoPath, {
           transcode: true,
           audioTrack: ghuriAudioTrack,
+          startSec: remuxSeekOffset,
           transcodeVideo: ghuriForceVideoTranscode,
         });
       }
@@ -766,12 +777,12 @@ const VideoPlayer: React.FC<VideoPlayerProps> = ({
     }
     if (activeServer.id === 'fsplus-direct') {
       if (useChromeMkvFix && activeServer.canTranscodeMkv && activeServer.directoryHref) {
-        return getChromeMkvStreamUrl(activeServer.directoryHref, 0, forceVideoTranscode);
+        return getChromeMkvStreamUrl(activeServer.directoryHref, remuxSeekOffset, forceVideoTranscode);
       }
       return activeServer.rawDirectUrl || activeServer.url || null;
     }
     return activeServer.url || null;
-  }, [activeServer, hlsStreamUrl, useChromeMkvFix, forceVideoTranscode, ghuriUseRemux, ghuriAudioTrack, ghuriForceVideoTranscode]);
+  }, [activeServer, hlsStreamUrl, useChromeMkvFix, forceVideoTranscode, ghuriUseRemux, ghuriAudioTrack, ghuriForceVideoTranscode, remuxSeekOffset]);
 
   // Reset MKV audio monitor whenever active video source changes
   useEffect(() => {
@@ -979,6 +990,9 @@ const VideoPlayer: React.FC<VideoPlayerProps> = ({
       setGhuriAudioTrack(typeof resolved.defaultAudioTrack === 'number' ? resolved.defaultAudioTrack : 0);
       setGhuriUseRemux(Boolean(resolved.needsAudioFix && resolved.canTranscodeMkv));
       setGhuriForceVideoTranscode(Boolean(resolved.needsVideoTranscode));
+      setRemuxSeekOffset(0);
+      setScrubPreviewTime(null);
+      scrubTargetRef.current = null;
       preferredDirectServerRef.current = true;
       setActiveServerId('ghuri-direct');
       setIframeKey((k) => k + 1);
@@ -1029,6 +1043,10 @@ const VideoPlayer: React.FC<VideoPlayerProps> = ({
 
     preferredDirectServerRef.current = serverId === 'ghuri-direct' || serverId === 'fsplus-direct';
     if (serverId !== activeServerId) {
+      setRemuxSeekOffset(0);
+      setScrubPreviewTime(null);
+      scrubTargetRef.current = null;
+      pendingNativeSeekRef.current = null;
       setActiveServerId(serverId);
       setIframeKey(k => k + 1);
       setIsLoading(true);
@@ -1124,6 +1142,31 @@ const VideoPlayer: React.FC<VideoPlayerProps> = ({
     return hrs > 0 ? `${hrs}:${pad(mins)}:${pad(secs)}` : `${pad(mins)}:${pad(secs)}`;
   };
 
+  const isLiveRemuxMode =
+    (activeServer.id === 'ghuri-direct' && ghuriUseRemux && Boolean(activeServer.canTranscodeMkv)) ||
+    (activeServer.id === 'fsplus-direct' && useChromeMkvFix && Boolean(activeServer.canTranscodeMkv));
+
+  const effectiveDuration = isLiveRemuxMode
+    ? activeServer.durationSeconds && activeServer.durationSeconds > 0
+      ? activeServer.durationSeconds
+      : Number.isFinite(duration) && duration > 0
+        ? remuxSeekOffset + duration
+        : 0
+    : Number.isFinite(duration) && duration > 0
+      ? duration
+      : activeServer.durationSeconds && activeServer.durationSeconds > 0
+        ? activeServer.durationSeconds
+        : 0;
+
+  const displayCurrentTime =
+    scrubPreviewTime !== null
+      ? scrubPreviewTime
+      : isLiveRemuxMode
+        ? remuxSeekOffset + currentTime
+        : currentTime;
+
+  const effectiveBufferedEnd = isLiveRemuxMode ? remuxSeekOffset + bufferedEnd : bufferedEnd;
+
   // Reset playback timeline metrics when source changes
   useEffect(() => {
     setCurrentTime(0);
@@ -1144,14 +1187,38 @@ const VideoPlayer: React.FC<VideoPlayerProps> = ({
     }
   };
 
+  const commitTimelineSeek = (targetSeconds: number) => {
+    const vid = videoRef.current;
+    const maxTime = effectiveDuration > 0 ? Math.max(0, effectiveDuration - 1) : Infinity;
+    const clamped = Math.max(0, Math.min(maxTime, targetSeconds));
+
+    if (isLiveRemuxMode) {
+      const localMax = Math.max(vid?.currentTime || 0, bufferedEnd);
+      if (vid && clamped >= remuxSeekOffset && clamped <= remuxSeekOffset + localMax) {
+        vid.currentTime = clamped - remuxSeekOffset;
+        setCurrentTime(clamped - remuxSeekOffset);
+      } else {
+        setRemuxSeekOffset(Math.floor(clamped));
+        setCurrentTime(0);
+        setBufferedEnd(0);
+        setIsLoading(true);
+      }
+      return;
+    }
+
+    if (!vid || !Number.isFinite(vid.duration) || vid.duration <= 0) return;
+    vid.currentTime = clamped;
+    setCurrentTime(clamped);
+  };
+
   const seekBy = (delta: number) => {
     const vid = videoRef.current;
     if (!vid) return;
     resetControlsTimer();
-    const maxTime = Number.isFinite(vid.duration) && vid.duration > 0 ? vid.duration : Infinity;
-    const target = Math.max(0, Math.min(maxTime, vid.currentTime + delta));
-    vid.currentTime = target;
-    setCurrentTime(target);
+    const baseTime = isLiveRemuxMode ? remuxSeekOffset + (vid.currentTime || 0) : vid.currentTime || 0;
+    const maxTime = effectiveDuration > 0 ? Math.max(0, effectiveDuration - 1) : Infinity;
+    const target = Math.max(0, Math.min(maxTime, baseTime + delta));
+    commitTimelineSeek(target);
     setSkipFeedback(delta < 0 ? 'back' : 'forward');
     setTimeout(() => setSkipFeedback(null), 550);
   };
@@ -1168,14 +1235,25 @@ const VideoPlayer: React.FC<VideoPlayerProps> = ({
     return Math.max(0, Math.min(1, (clientX - rect.left) / rect.width));
   };
 
-  const seekToPointer = (clientX: number, clientY: number) => {
-    const vid = videoRef.current;
-    if (!vid || !Number.isFinite(vid.duration) || vid.duration <= 0) return;
+  const seekToPointer = (clientX: number, clientY: number, isDragPreview: boolean = false) => {
+    if (effectiveDuration <= 0 || !Number.isFinite(effectiveDuration)) return;
     const ratio = getProgressRatioFromPointer(clientX, clientY);
     if (ratio === null) return;
-    const target = ratio * vid.duration;
-    vid.currentTime = target;
-    setCurrentTime(target);
+    const target = ratio * effectiveDuration;
+
+    if (isLiveRemuxMode) {
+      if (isDragPreview) {
+        scrubTargetRef.current = target;
+        setScrubPreviewTime(target);
+      } else {
+        scrubTargetRef.current = null;
+        setScrubPreviewTime(null);
+        commitTimelineSeek(target);
+      }
+      return;
+    }
+
+    commitTimelineSeek(target);
   };
 
   const toggleMute = () => {
@@ -1246,10 +1324,18 @@ const VideoPlayer: React.FC<VideoPlayerProps> = ({
     const onMove = (e: MouseEvent | TouchEvent) => {
       const point = 'touches' in e ? e.touches[0] : e;
       if (point && typeof point.clientX === 'number' && typeof point.clientY === 'number') {
-        seekToPointer(point.clientX, point.clientY);
+        seekToPointer(point.clientX, point.clientY, true);
       }
     };
-    const onUp = () => setIsScrubbing(false);
+    const onUp = () => {
+      setIsScrubbing(false);
+      if (scrubTargetRef.current !== null) {
+        const finalTarget = scrubTargetRef.current;
+        scrubTargetRef.current = null;
+        setScrubPreviewTime(null);
+        commitTimelineSeek(finalTarget);
+      }
+    };
     window.addEventListener('mousemove', onMove);
     window.addEventListener('mouseup', onUp);
     window.addEventListener('touchmove', onMove, { passive: true });
@@ -1260,7 +1346,7 @@ const VideoPlayer: React.FC<VideoPlayerProps> = ({
       window.removeEventListener('touchmove', onMove);
       window.removeEventListener('touchend', onUp);
     };
-  }, [isScrubbing, isForcedLandscape]);
+  }, [isScrubbing, isForcedLandscape, isLiveRemuxMode, effectiveDuration, remuxSeekOffset, bufferedEnd]);
 
   // Keyboard controls (Space/K play-pause, Left/Right seek 10s, M mute, C captions, F fullscreen, N next server, Esc close)
   useEffect(() => {
@@ -1323,8 +1409,14 @@ const VideoPlayer: React.FC<VideoPlayerProps> = ({
   const anyModalOpen = showServerModal || showEpisodesModal || showReportModal || showAdGuardModal || showVercelConfigModal;
   const isCustomTheaterVideo = activeServer.type === 'video' && Boolean(resolvedVideoUrl);
   const showOverlayControls = controlsVisible || anyModalOpen || showSettingsMenu || (isCustomTheaterVideo && (!isPlaying || isLoading));
-  const progressPercent = duration > 0 && Number.isFinite(duration) ? Math.min(100, (currentTime / duration) * 100) : 0;
-  const bufferedPercent = duration > 0 && Number.isFinite(duration) ? Math.min(100, (bufferedEnd / duration) * 100) : 0;
+  const progressPercent =
+    effectiveDuration > 0 && Number.isFinite(effectiveDuration)
+      ? Math.min(100, Math.max(0, (displayCurrentTime / effectiveDuration) * 100))
+      : 0;
+  const bufferedPercent =
+    effectiveDuration > 0 && Number.isFinite(effectiveDuration)
+      ? Math.min(100, Math.max(0, (effectiveBufferedEnd / effectiveDuration) * 100))
+      : 0;
   const hasSubtitles = Boolean((activeServer.subtitleUrl || movie.subtitleUrl || '').trim());
   const isEffectivelyFullscreen = isFullscreen || isForcedLandscape;
   const rawDownloadUrl =
@@ -2109,8 +2201,18 @@ const VideoPlayer: React.FC<VideoPlayerProps> = ({
               }}
               onLoadedMetadata={(e) => {
                 const vid = e.currentTarget;
-                if (Number.isFinite(vid.duration)) setDuration(vid.duration);
+                if (Number.isFinite(vid.duration) && vid.duration > 0) setDuration(vid.duration);
                 vid.playbackRate = playbackRate;
+                if (
+                  pendingNativeSeekRef.current !== null &&
+                  !isLiveRemuxMode &&
+                  Number.isFinite(vid.duration) &&
+                  vid.duration > pendingNativeSeekRef.current
+                ) {
+                  vid.currentTime = pendingNativeSeekRef.current;
+                  setCurrentTime(pendingNativeSeekRef.current);
+                  pendingNativeSeekRef.current = null;
+                }
                 if (vid.textTracks && vid.textTracks.length > 0) {
                   for (let i = 0; i < vid.textTracks.length; i++) {
                     vid.textTracks[i].mode = subtitlesEnabled ? 'showing' : 'hidden';
@@ -2119,7 +2221,7 @@ const VideoPlayer: React.FC<VideoPlayerProps> = ({
               }}
               onDurationChange={(e) => {
                 const d = e.currentTarget.duration;
-                if (Number.isFinite(d)) setDuration(d);
+                if (Number.isFinite(d) && d > 0) setDuration(d);
               }}
               onProgress={(e) => {
                 const vid = e.currentTarget;
@@ -2489,14 +2591,12 @@ const VideoPlayer: React.FC<VideoPlayerProps> = ({
                     )}
                   </div>
                   <span className="text-xs font-medium text-white/90 tabular-nums whitespace-nowrap shrink-0">
-                    {formatPlayerTime(currentTime)}
-                    {duration > 0 && Number.isFinite(duration) ? (
+                    {formatPlayerTime(displayCurrentTime)}
+                    {effectiveDuration > 0 && Number.isFinite(effectiveDuration) ? (
                       <>
                         <span className="text-white/45 mx-1">/</span>
-                        <span className="text-white/75">{formatPlayerTime(duration)}</span>
+                        <span className="text-white/75">{formatPlayerTime(effectiveDuration)}</span>
                       </>
-                    ) : (useChromeMkvFix || ghuriUseRemux) ? (
-                      <span className="text-white/50 ml-1.5 text-[10px]">Live AAC</span>
                     ) : null}
                   </span>
                 </div>
@@ -2508,28 +2608,28 @@ const VideoPlayer: React.FC<VideoPlayerProps> = ({
                 role="slider"
                 aria-label="Seek timeline"
                 aria-valuemin={0}
-                aria-valuemax={Math.floor(duration || 0)}
-                aria-valuenow={Math.floor(currentTime || 0)}
+                aria-valuemax={Math.floor(effectiveDuration || 0)}
+                aria-valuenow={Math.floor(displayCurrentTime || 0)}
                 tabIndex={0}
                 onMouseDown={(e) => {
                   setIsScrubbing(true);
-                  seekToPointer(e.clientX, e.clientY);
+                  seekToPointer(e.clientX, e.clientY, isLiveRemuxMode);
                 }}
                 onTouchStart={(e) => {
                   setIsScrubbing(true);
-                  if (e.touches[0]) seekToPointer(e.touches[0].clientX, e.touches[0].clientY);
+                  if (e.touches[0]) seekToPointer(e.touches[0].clientX, e.touches[0].clientY, isLiveRemuxMode);
                 }}
                 onMouseMove={(e) => {
-                  if (!duration || !Number.isFinite(duration)) return;
+                  if (!effectiveDuration || !Number.isFinite(effectiveDuration)) return;
                   const ratio = getProgressRatioFromPointer(e.clientX, e.clientY);
                   if (ratio === null) return;
-                  setHoverProgress({ percent: ratio * 100, time: ratio * duration });
+                  setHoverProgress({ percent: ratio * 100, time: ratio * effectiveDuration });
                 }}
                 onMouseLeave={() => setHoverProgress(null)}
                 className="relative w-full h-5 flex items-center cursor-pointer group mb-1.5"
               >
                 {/* Hover Time Preview Tooltip */}
-                {hoverProgress && duration > 0 && (
+                {hoverProgress && effectiveDuration > 0 && (
                   <div
                     style={{ left: `${Math.max(4, Math.min(96, hoverProgress.percent))}%` }}
                     className="absolute -top-8 -translate-x-1/2 px-2 py-0.5 rounded bg-black/90 border border-white/15 text-[11px] font-medium text-white tabular-nums pointer-events-none whitespace-nowrap"
@@ -2553,7 +2653,7 @@ const VideoPlayer: React.FC<VideoPlayerProps> = ({
                 </div>
 
                 {/* Scrubber Thumb */}
-                {duration > 0 && Number.isFinite(duration) && (
+                {effectiveDuration > 0 && Number.isFinite(effectiveDuration) && (
                   <div
                     style={{ left: `${progressPercent}%` }}
                     className="absolute -translate-x-1/2 w-3.5 h-3.5 rounded-full bg-[#e50914] shadow-md scale-0 group-hover:scale-100 transition-transform duration-150 pointer-events-none"
@@ -2623,14 +2723,12 @@ const VideoPlayer: React.FC<VideoPlayerProps> = ({
                       isForcedLandscape ? 'inline-flex' : 'hidden sm:inline-flex'
                     } items-center text-xs sm:text-sm font-medium text-white/90 tabular-nums whitespace-nowrap ml-1`}
                   >
-                    {formatPlayerTime(currentTime)}
-                    {duration > 0 && Number.isFinite(duration) ? (
+                    {formatPlayerTime(displayCurrentTime)}
+                    {effectiveDuration > 0 && Number.isFinite(effectiveDuration) ? (
                       <>
                         <span className="text-white/45 mx-1.5">/</span>
-                        <span className="text-white/75">{formatPlayerTime(duration)}</span>
+                        <span className="text-white/75">{formatPlayerTime(effectiveDuration)}</span>
                       </>
-                    ) : (useChromeMkvFix || ghuriUseRemux) ? (
-                      <span className="text-white/50 ml-2 text-[11px]">Live AAC</span>
                     ) : null}
                   </span>
                 </div>
@@ -2905,10 +3003,19 @@ const VideoPlayer: React.FC<VideoPlayerProps> = ({
                       key={track.index}
                       type="button"
                       onClick={() => {
+                        const resumeAt = Math.floor(displayCurrentTime);
                         setGhuriAudioTrack(track.index);
                         const needsRemuxForTrack =
                           track.index > 0 || Boolean(activeServer.needsAudioFix);
-                        setGhuriUseRemux(needsRemuxForTrack && Boolean(activeServer.canTranscodeMkv));
+                        const willRemux = needsRemuxForTrack && Boolean(activeServer.canTranscodeMkv);
+                        setGhuriUseRemux(willRemux);
+                        if (willRemux) {
+                          setRemuxSeekOffset(resumeAt);
+                          pendingNativeSeekRef.current = null;
+                        } else {
+                          setRemuxSeekOffset(0);
+                          pendingNativeSeekRef.current = resumeAt > 2 ? resumeAt : null;
+                        }
                         setGhuriForceVideoTranscode(false);
                         audioCheckDoneRef.current = false;
                         setIsLoading(true);
@@ -2941,7 +3048,16 @@ const VideoPlayer: React.FC<VideoPlayerProps> = ({
                   <button
                     type="button"
                     onClick={() => {
-                      setGhuriUseRemux((prev) => !prev);
+                      const resumeAt = Math.floor(displayCurrentTime);
+                      const nextRemux = !ghuriUseRemux;
+                      setGhuriUseRemux(nextRemux);
+                      if (nextRemux) {
+                        setRemuxSeekOffset(resumeAt);
+                        pendingNativeSeekRef.current = null;
+                      } else {
+                        setRemuxSeekOffset(0);
+                        pendingNativeSeekRef.current = resumeAt > 2 ? resumeAt : null;
+                      }
                       setGhuriForceVideoTranscode(false);
                       audioCheckDoneRef.current = false;
                       setIsLoading(true);

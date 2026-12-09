@@ -557,6 +557,7 @@ export interface DirectoryMatchResponse {
   needsAudioFix?: boolean;
   canTranscodeMkv?: boolean;
   chromeStreamUrl?: string | null;
+  durationSeconds?: number | null;
   cached?: boolean;
   error?: string;
 }
@@ -682,6 +683,7 @@ export interface GhuriMatchResponse {
   extension?: string;
   sizeBytes?: number | null;
   sizeFormatted?: string;
+  durationSeconds?: number | null;
   isMkv?: boolean;
   needsAudioFix?: boolean;
   needsVideoTranscode?: boolean;
@@ -728,6 +730,7 @@ export async function matchMovieInGhuri(params: {
   }
 
   const qs = new URLSearchParams();
+  qs.set('action', 'match');
   if (title) qs.set('title', title);
   if (year) qs.set('year', String(year));
   if (tmdbId) qs.set('tmdbId', String(tmdbId));
@@ -739,7 +742,9 @@ export async function matchMovieInGhuri(params: {
     qs.set('episode', String(episode));
   }
 
-  const res = await tryFetchJsonApi<GhuriMatchResponse>(`/api/ghuri/match?${qs.toString()}`);
+  const res =
+    (await tryFetchJsonApi<GhuriMatchResponse>(`/api/ghuri?${qs.toString()}`)) ||
+    (await tryFetchJsonApi<GhuriMatchResponse>(`/api/ghuri/match?${qs.toString()}`));
   const finalRes: GhuriMatchResponse = res || { success: false, found: false };
   ghuriMatchCache.set(cacheKey, {
     data: finalRes,
@@ -751,9 +756,13 @@ export async function matchMovieInGhuri(params: {
 export async function searchGhuriServer(query: string): Promise<{ success: boolean; results: GhuriSearchItem[] }> {
   const trimmed = query.trim();
   if (trimmed.length < 2) return { success: true, results: [] };
-  const res = await tryFetchJsonApi<{ success: boolean; results: GhuriSearchItem[] }>(
-    `/api/ghuri/search?q=${encodeURIComponent(trimmed)}`
-  );
+  const res =
+    (await tryFetchJsonApi<{ success: boolean; results: GhuriSearchItem[] }>(
+      `/api/ghuri?action=search&q=${encodeURIComponent(trimmed)}`
+    )) ||
+    (await tryFetchJsonApi<{ success: boolean; results: GhuriSearchItem[] }>(
+      `/api/ghuri/search?q=${encodeURIComponent(trimmed)}`
+    ));
   return res || { success: false, results: [] };
 }
 
@@ -763,6 +772,7 @@ export async function resolveGhuriItem(
   episode: number = 1
 ): Promise<GhuriMatchResponse> {
   const qs = new URLSearchParams();
+  qs.set('action', 'resolve');
   qs.set('type', item.type);
   qs.set('title', item.title);
   qs.set('cat', item.category);
@@ -774,7 +784,9 @@ export async function resolveGhuriItem(
     qs.set('season', String(season));
     qs.set('episode', String(episode));
   }
-  const res = await tryFetchJsonApi<GhuriMatchResponse>(`/api/ghuri/resolve?${qs.toString()}`);
+  const res =
+    (await tryFetchJsonApi<GhuriMatchResponse>(`/api/ghuri?${qs.toString()}`)) ||
+    (await tryFetchJsonApi<GhuriMatchResponse>(`/api/ghuri/resolve?${qs.toString()}`));
   return res || { success: false, found: false };
 }
 
@@ -783,6 +795,7 @@ export function getGhuriStreamUrl(
   options?: { transcode?: boolean; audioTrack?: number; startSec?: number; transcodeVideo?: boolean; download?: boolean }
 ): string {
   const qs = new URLSearchParams();
+  qs.set('action', 'stream');
   qs.set('path', videoPath);
   if (options?.transcode) qs.set('transcode', '1');
   if (typeof options?.audioTrack === 'number' && options.audioTrack >= 0) {
@@ -791,7 +804,7 @@ export function getGhuriStreamUrl(
   if (options?.startSec && options.startSec > 0) qs.set('start', String(Math.floor(options.startSec)));
   if (options?.transcodeVideo) qs.set('transcodeVideo', 'true');
   if (options?.download) qs.set('download', '1');
-  return `/api/ghuri/stream?${qs.toString()}`;
+  return `/api/ghuri?${qs.toString()}`;
 }
 
 

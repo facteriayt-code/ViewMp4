@@ -3,6 +3,10 @@
     {
       "source": "/api/directory/:action",
       "destination": "/api/directory?action=:action"
+    },
+    {
+      "source": "/api/ghuri/:action",
+      "destination": "/api/ghuri?action=:action"
     }
   ]
 }
