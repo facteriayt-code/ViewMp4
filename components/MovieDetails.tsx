@@ -5,8 +5,8 @@ import {
   Heart, ThumbsUp, Download, HardDrive
 } from 'lucide-react';
 import { Movie, User } from '../types.ts';
-import { isTvOrSeries, getStreamRipUrl, getMovieTmdbId, isIndianContent } from '../services/streamService.ts';
-import { matchMovieInDirectory, DirectoryMatchResponse, isVerifiedFsPlusUrl } from '../services/movieDirectoryService.ts';
+import { isTvOrSeries, getStreamRipUrl, getMovieTmdbId, getMovieImdbId, isIndianContent } from '../services/streamService.ts';
+import { matchMovieInDirectory, matchMovieInGhuri, DirectoryMatchResponse, GhuriMatchResponse, isVerifiedFsPlusUrl } from '../services/movieDirectoryService.ts';
 import { fetchTmdbFullMovieDetails, TmdbFullMovieDetails, fetchSeasonEpisodes, TvEpisode, getUniqueEpisodeThumbnail } from '../services/watchmodeService.ts';
 import { ReportIssueModal } from './ReportIssueModal.tsx';
 import { isMovieSaved, isMovieLiked, toggleSaveMovie, toggleLikeMovie } from '../services/userLibraryService.ts';
@@ -42,6 +42,7 @@ export const MovieDetails: React.FC<MovieDetailsProps> = ({
   const [selectedSeason, setSelectedSeason] = useState<number>(movie.initialSeason || 1);
   const [selectedEpisode, setSelectedEpisode] = useState<number>(movie.initialEpisode || 1);
   const [directMatch, setDirectMatch] = useState<DirectoryMatchResponse | null>(null);
+  const [ghuriMatch, setGhuriMatch] = useState<GhuriMatchResponse | null>(null);
 
   const castScrollRef = useRef<HTMLDivElement>(null);
   const recsScrollRef = useRef<HTMLDivElement>(null);
@@ -112,19 +113,31 @@ export const MovieDetails: React.FC<MovieDetailsProps> = ({
     };
   }, [movie.id]);
 
-  // Pre-warm fs.plus.net.bd match so clicking Watch Now launches Plus Direct HD instantaneously
+  // Pre-warm Ghuri Hindi/HD Direct (#1) and Plus Direct HD (#2) in parallel so Watch Now launches instantaneously
   useEffect(() => {
     let cancelled = false;
     setDirectMatch(null);
-    matchMovieInDirectory({
+    setGhuriMatch(null);
+    const commonParams = {
       title: movie.title,
       year: movie.year,
       tmdbId: getMovieTmdbId(movie),
+      imdbId: getMovieImdbId(movie),
       isTv,
       isIndian: isIndianContent(movie),
       season: selectedSeason,
       episode: selectedEpisode,
-    })
+    };
+
+    matchMovieInGhuri(commonParams)
+      .then((res) => {
+        if (!cancelled && res?.found && res.streamUrl) {
+          setGhuriMatch(res);
+        }
+      })
+      .catch(() => {});
+
+    matchMovieInDirectory(commonParams)
       .then((res) => {
         if (!cancelled && res?.found && isVerifiedFsPlusUrl(res.video?.directUrl)) {
           setDirectMatch(res);
@@ -393,12 +406,17 @@ export const MovieDetails: React.FC<MovieDetailsProps> = ({
                 Dolby Vision
               </span>
 
-              {directMatch?.found && (
+              {ghuriMatch?.found ? (
+                <span className="px-2 py-0.5 rounded text-[10px] font-black uppercase tracking-wider bg-amber-500/25 text-amber-300 border border-amber-400/50 backdrop-blur-md inline-flex items-center space-x-1">
+                  <HardDrive className="w-3 h-3" />
+                  <span>{ghuriMatch.isHindiDub ? 'Ghuri Hindi Dub HD • Zero Ads' : 'Ghuri Direct HD • Zero Ads'}</span>
+                </span>
+              ) : directMatch?.found ? (
                 <span className="px-2 py-0.5 rounded text-[10px] font-black uppercase tracking-wider bg-emerald-500/25 text-emerald-300 border border-emerald-400/50 backdrop-blur-md inline-flex items-center space-x-1">
                   <HardDrive className="w-3 h-3" />
                   <span>Plus Direct HD • Zero Ads</span>
                 </span>
-              )}
+              ) : null}
             </div>
 
             {/* Synopsis Paragraph */}
@@ -423,15 +441,25 @@ export const MovieDetails: React.FC<MovieDetailsProps> = ({
                 type="button"
                 onClick={() => handlePlayAction()}
                 className="w-12 h-12 md:w-14 md:h-14 shrink-0 rounded-full bg-[#f9f9f9] text-black flex items-center justify-center hover:bg-white transition-all duration-300 active:scale-95 hover:shadow-[0_0_20px_rgba(255,255,255,0.5)] focus:outline-none"
-                title={directMatch?.found ? 'Start ad-free Plus Direct HD stream' : 'Start streaming immediately'}
+                title={
+                  ghuriMatch?.found
+                    ? 'Start ad-free Ghuri Hindi/HD stream'
+                    : directMatch?.found
+                      ? 'Start ad-free Plus Direct HD stream'
+                      : 'Start streaming immediately'
+                }
               >
                 <Play className="translate-x-[2px] w-5 h-5 md:w-6 md:h-6 fill-black" />
               </button>
 
               <div className="flex flex-col mr-2">
                 <span className="text-white font-bold text-[17px] leading-tight">Watch Now</span>
-                <span className={`text-[13px] font-medium tracking-wide uppercase ${directMatch?.found ? 'text-emerald-400 font-bold' : 'text-white/50'}`}>
-                  {directMatch?.found ? 'Plus Direct HD Ready' : isTv ? 'TV Series' : 'Movie'}
+                <span className={`text-[13px] font-medium tracking-wide uppercase ${ghuriMatch?.found ? 'text-amber-400 font-bold' : directMatch?.found ? 'text-emerald-400 font-bold' : 'text-white/50'}`}>
+                  {ghuriMatch?.found
+                    ? (ghuriMatch.isHindiDub ? 'Ghuri Hindi Dub Ready' : 'Ghuri Direct HD Ready')
+                    : directMatch?.found
+                      ? 'Plus Direct HD Ready'
+                      : isTv ? 'TV Series' : 'Movie'}
                 </span>
               </div>
 
@@ -471,21 +499,25 @@ export const MovieDetails: React.FC<MovieDetailsProps> = ({
                 {copied ? <Check className="w-4 h-4 md:w-5 md:h-5" /> : <Share2 className="w-4 h-4 md:w-5 md:h-5" />}
               </button>
 
-              {/* Direct File Download (Plus.net.bd) or StreamRip Download */}
+              {/* Direct File Download (Ghuri / Plus.net.bd) or StreamRip Download */}
               <a
                 href={
-                  directMatch?.found && directMatch.video?.directUrl && isVerifiedFsPlusUrl(directMatch.video.directUrl)
-                    ? directMatch.video.directUrl
-                    : getStreamRipUrl(movie, selectedSeason, selectedEpisode)
+                  ghuriMatch?.found && ghuriMatch.downloadUrl
+                    ? ghuriMatch.downloadUrl
+                    : directMatch?.found && directMatch.video?.directUrl && isVerifiedFsPlusUrl(directMatch.video.directUrl)
+                      ? directMatch.video.directUrl
+                      : getStreamRipUrl(movie, selectedSeason, selectedEpisode)
                 }
                 target="_blank"
                 rel="noopener noreferrer"
-                download={directMatch?.found ? true : undefined}
+                download={ghuriMatch?.found || directMatch?.found ? true : undefined}
                 className="w-11 h-11 md:w-12 md:h-12 rounded-full flex items-center justify-center border transition-all duration-300 active:scale-95 bg-white/10 hover:bg-amber-500/20 hover:border-amber-500/40 border-white/20 text-white hover:text-amber-300 backdrop-blur-md"
                 title={
-                  directMatch?.found
-                    ? `Direct HD Download (${directMatch.video?.sizeFormatted || movie.title})`
-                    : `Download / Open in StreamRip (${movie.title})`
+                  ghuriMatch?.found
+                    ? `Direct HD Download from Ghuri (${ghuriMatch.sizeFormatted || movie.title})`
+                    : directMatch?.found
+                      ? `Direct HD Download (${directMatch.video?.sizeFormatted || movie.title})`
+                      : `Download / Open in StreamRip (${movie.title})`
                 }
               >
                 <Download className="w-4 h-4 md:w-5 md:h-5 text-amber-400" />

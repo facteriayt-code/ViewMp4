@@ -645,3 +645,153 @@ export function getChromeMkvStreamUrl(videoHref: string, startSec: number = 0, t
   return `/api/directory/stream?${qs.toString()}`;
 }
 
+// ============================================================
+// GHURI HINDI/HD DIRECT SERVER (http://103.96.104.6)
+// ============================================================
+export interface GhuriAudioTrack {
+  index: number;
+  codec: string;
+  channels: number;
+  language: string;
+  label: string;
+}
+
+export interface GhuriSearchItem {
+  type: 'movie' | 'tv';
+  title: string;
+  year: number | null;
+  category: string;
+  quality: string;
+  imdbid?: string;
+  tvid?: string;
+  isHindiDub: boolean;
+}
+
+export interface GhuriMatchResponse {
+  success: boolean;
+  found: boolean;
+  source?: string;
+  title?: string;
+  category?: string;
+  quality?: string;
+  isHindiDub?: boolean;
+  imdbid?: string;
+  tvid?: string;
+  videoPath?: string;
+  fileName?: string;
+  extension?: string;
+  sizeBytes?: number | null;
+  sizeFormatted?: string;
+  isMkv?: boolean;
+  needsAudioFix?: boolean;
+  needsVideoTranscode?: boolean;
+  canTranscodeMkv?: boolean;
+  audioTracks?: GhuriAudioTrack[];
+  defaultAudioTrack?: number;
+  streamUrl?: string;
+  transcodeStreamUrl?: string | null;
+  downloadUrl?: string;
+  cached?: boolean;
+  error?: string;
+}
+
+const ghuriMatchCache = new Map<string, { data: GhuriMatchResponse; expiresAt: number }>();
+
+export async function matchMovieInGhuri(params: {
+  title: string;
+  year?: number | string | null;
+  tmdbId?: number | string | null;
+  imdbId?: string | null;
+  isTv?: boolean;
+  isIndian?: boolean;
+  season?: number;
+  episode?: number;
+}): Promise<GhuriMatchResponse> {
+  const title = (params.title || '').trim();
+  const yearNum = params.year ? parseInt(String(params.year), 10) : NaN;
+  const year = Number.isFinite(yearNum) ? yearNum : undefined;
+  const tmdbNum = params.tmdbId ? parseInt(String(params.tmdbId), 10) : NaN;
+  const tmdbId = Number.isFinite(tmdbNum) && tmdbNum > 0 ? tmdbNum : undefined;
+  const imdbId = params.imdbId && /^tt\d{5,12}$/i.test(params.imdbId) ? params.imdbId : undefined;
+  const isTv = Boolean(params.isTv);
+  const season = params.season || 1;
+  const episode = params.episode || 1;
+
+  if (!title && !tmdbId && !imdbId) {
+    return { success: true, found: false };
+  }
+
+  const cacheKey = `${isTv ? 'tv' : 'mv'}:${tmdbId || 0}:${imdbId || ''}:${title.toLowerCase()}:${year || 0}:s${season}e${episode}`;
+  const cached = ghuriMatchCache.get(cacheKey);
+  if (cached && cached.expiresAt > Date.now()) {
+    return cached.data;
+  }
+
+  const qs = new URLSearchParams();
+  if (title) qs.set('title', title);
+  if (year) qs.set('year', String(year));
+  if (tmdbId) qs.set('tmdbId', String(tmdbId));
+  if (imdbId) qs.set('imdbId', imdbId);
+  qs.set('isTv', isTv ? 'true' : 'false');
+  if (params.isIndian) qs.set('isIndian', 'true');
+  if (isTv) {
+    qs.set('season', String(season));
+    qs.set('episode', String(episode));
+  }
+
+  const res = await tryFetchJsonApi<GhuriMatchResponse>(`/api/ghuri/match?${qs.toString()}`);
+  const finalRes: GhuriMatchResponse = res || { success: false, found: false };
+  ghuriMatchCache.set(cacheKey, {
+    data: finalRes,
+    expiresAt: Date.now() + (finalRes.found ? 10 * 60 * 1000 : 3 * 60 * 1000),
+  });
+  return finalRes;
+}
+
+export async function searchGhuriServer(query: string): Promise<{ success: boolean; results: GhuriSearchItem[] }> {
+  const trimmed = query.trim();
+  if (trimmed.length < 2) return { success: true, results: [] };
+  const res = await tryFetchJsonApi<{ success: boolean; results: GhuriSearchItem[] }>(
+    `/api/ghuri/search?q=${encodeURIComponent(trimmed)}`
+  );
+  return res || { success: false, results: [] };
+}
+
+export async function resolveGhuriItem(
+  item: GhuriSearchItem,
+  season: number = 1,
+  episode: number = 1
+): Promise<GhuriMatchResponse> {
+  const qs = new URLSearchParams();
+  qs.set('type', item.type);
+  qs.set('title', item.title);
+  qs.set('cat', item.category);
+  qs.set('quality', item.quality);
+  if (item.type === 'movie' && item.imdbid) {
+    qs.set('imdbid', item.imdbid);
+  } else if (item.type === 'tv' && item.tvid) {
+    qs.set('tvid', item.tvid);
+    qs.set('season', String(season));
+    qs.set('episode', String(episode));
+  }
+  const res = await tryFetchJsonApi<GhuriMatchResponse>(`/api/ghuri/resolve?${qs.toString()}`);
+  return res || { success: false, found: false };
+}
+
+export function getGhuriStreamUrl(
+  videoPath: string,
+  options?: { transcode?: boolean; audioTrack?: number; startSec?: number; transcodeVideo?: boolean; download?: boolean }
+): string {
+  const qs = new URLSearchParams();
+  qs.set('path', videoPath);
+  if (options?.transcode) qs.set('transcode', '1');
+  if (typeof options?.audioTrack === 'number' && options.audioTrack >= 0) {
+    qs.set('audioTrack', String(Math.floor(options.audioTrack)));
+  }
+  if (options?.startSec && options.startSec > 0) qs.set('start', String(Math.floor(options.startSec)));
+  if (options?.transcodeVideo) qs.set('transcodeVideo', 'true');
+  if (options?.download) qs.set('download', '1');
+  return `/api/ghuri/stream?${qs.toString()}`;
+}
+
+

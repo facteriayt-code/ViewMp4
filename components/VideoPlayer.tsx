@@ -29,6 +29,12 @@ import {
   getAndroidIntentPlayerUrl,
   getChromeMkvStreamUrl,
   isVerifiedFsPlusUrl,
+  matchMovieInGhuri,
+  searchGhuriServer,
+  resolveGhuriItem,
+  getGhuriStreamUrl,
+  GhuriMatchResponse,
+  GhuriSearchItem,
 } from '../services/movieDirectoryService.ts';
 import { ReportIssueModal } from './ReportIssueModal.tsx';
 import { StreamFixResult } from '../services/streamFixService.ts';
@@ -64,8 +70,10 @@ const VideoPlayer: React.FC<VideoPlayerProps> = ({
   const detectedIsSeries = isTvOrSeries(movie) || !!movie.isTv || !!movie.initialSeason;
   const [forceSeriesMode, setForceSeriesMode] = useState<boolean>(detectedIsSeries);
 
-  // Default to Plus Direct HD (#1 Priority Ad-Free Server)
-  const [activeServerId, setActiveServerId] = useState<string>('fsplus-direct');
+  // Default to Ghuri Hindi/HD Direct (#1 Priority Server — has Hindi Dubbed & Dual Audio) unless explicitly opened from Plus.net.bd
+  const [activeServerId, setActiveServerId] = useState<string>(
+    movie.directorySource === 'fs.plus.net.bd' ? 'fsplus-direct' : 'ghuri-direct'
+  );
   const [fixRefreshNonce, setFixRefreshNonce] = useState<number>(0);
 
   const lastMovieIdRef = useRef<string>(movie.id);
@@ -93,7 +101,23 @@ const VideoPlayer: React.FC<VideoPlayerProps> = ({
   const [vercelTestMessage, setVercelTestMessage] = useState<string>('');
   const [showAudioMenu, setShowAudioMenu] = useState<boolean>(false);
 
-  // Auto-matched Plus.net.bd Direct Server & Chrome MKV Playback State
+  // Auto-matched Ghuri Hindi/HD Direct Server (http://103.96.104.6) — Priority #1
+  const [ghuriMatch, setGhuriMatch] = useState<GhuriMatchResponse | null>(null);
+  const [ghuriMatchStatus, setGhuriMatchStatus] = useState<'checking' | 'matched' | 'not-found'>('checking');
+  const [ghuriUseRemux, setGhuriUseRemux] = useState<boolean>(false);
+  const [ghuriForceVideoTranscode, setGhuriForceVideoTranscode] = useState<boolean>(false);
+  const [ghuriAudioTrack, setGhuriAudioTrack] = useState<number>(0);
+  const [showManualGhuriSearch, setShowManualGhuriSearch] = useState<boolean>(false);
+  const [manualGhuriQuery, setManualGhuriQuery] = useState<string>(movie.title || '');
+  const [manualGhuriResults, setManualGhuriResults] = useState<GhuriSearchItem[]>([]);
+  const [isManualGhuriSearching, setIsManualGhuriSearching] = useState<boolean>(false);
+  const [manualGhuriError, setManualGhuriError] = useState<string | null>(null);
+  const ghuriStatusRef = useRef<'checking' | 'matched' | 'not-found'>('checking');
+  const dirStatusRef = useRef<'checking' | 'matched' | 'not-found'>(
+    movie.directorySource === 'fs.plus.net.bd' ? 'matched' : 'checking'
+  );
+
+  // Auto-matched Plus.net.bd Direct Server & Chrome MKV Playback State — Priority #2
   const [directoryMatch, setDirectoryMatch] = useState<DirectoryMatchResponse | null>(null);
   const [directoryMatchStatus, setDirectoryMatchStatus] = useState<'checking' | 'matched' | 'not-found'>(
     movie.directorySource === 'fs.plus.net.bd' ? 'matched' : 'checking'
@@ -105,7 +129,7 @@ const VideoPlayer: React.FC<VideoPlayerProps> = ({
   const [showMkvBanner, setShowMkvBanner] = useState<boolean>(true);
   const [copiedDirectLink, setCopiedDirectLink] = useState<boolean>(false);
   const audioCheckDoneRef = useRef<boolean>(false);
-  // Prioritize Plus Direct HD by default unless user explicitly selects another server
+  // Prioritize Direct HD servers (Ghuri #1 -> Plus Direct #2) unless user manually picks another server
   const preferredDirectServerRef = useRef<boolean>(true);
 
   // Manual Plus.net.bd search inside Server Picker (fallback when auto-match misses an alternate spelling)
@@ -255,7 +279,70 @@ const VideoPlayer: React.FC<VideoPlayerProps> = ({
     [movie.id, movie.title, movie.tmdbId, movie.videoUrl, movie.directorySource, season, episode, isSeries, fixRefreshNonce]
   );
 
-  // Always keep Plus Direct HD at #1 (checking -> matched direct stream -> manual search fallback)
+  // Priority #1 Server: Ghuri Hindi/HD Direct (http://103.96.104.6) — Hindi Dubbed, Dual Audio, Zero Ads
+  const ghuriDirectServer = useMemo<StreamServer>(() => {
+    if (ghuriMatch?.found && ghuriMatch.videoPath && ghuriMatch.streamUrl) {
+      const tracks = ghuriMatch.audioTracks || [];
+      const trackSummary = tracks.length > 1 ? tracks.map((t) => t.label).join(' + ') : '';
+      return {
+        id: 'ghuri-direct',
+        name: 'Ghuri Hindi/HD Direct',
+        url: ghuriMatch.streamUrl,
+        type: 'video',
+        description: trackSummary
+          ? `Zero-Ads Direct (${ghuriMatch.sizeFormatted || ghuriMatch.quality || 'HD'}) • Audio: ${trackSummary}`
+          : `${ghuriMatch.category || 'Direct HD'} (${ghuriMatch.sizeFormatted || ghuriMatch.quality || '1080p'}) • Zero Ads`,
+        quality: ghuriMatch.quality || '1080P',
+        badge: ghuriMatch.isHindiDub ? 'Priority #1 • Hindi Dub' : 'Priority #1 • Direct HD',
+        isHindi: true,
+        language: ghuriMatch.isHindiDub ? 'Hindi' : 'Multi',
+        isTv: isSeries,
+        isDirectDirectory: true,
+        isGhuriDirect: true,
+        ghuriVideoPath: ghuriMatch.videoPath,
+        ghuriCategory: ghuriMatch.category,
+        ghuriDownloadUrl: ghuriMatch.downloadUrl,
+        ghuriAudioTracks: tracks,
+        isMkv: Boolean(ghuriMatch.isMkv),
+        needsAudioFix: Boolean(ghuriMatch.needsAudioFix),
+        canTranscodeMkv: Boolean(ghuriMatch.canTranscodeMkv),
+      };
+    }
+
+    if (ghuriMatchStatus === 'checking') {
+      return {
+        id: 'ghuri-direct',
+        name: 'Ghuri Hindi/HD Direct',
+        url: '',
+        type: 'video',
+        description: 'Checking Ghuri (103.96.104.6) for Hindi Dubbed / Dual-Audio HD stream...',
+        quality: '1080P',
+        badge: 'Priority #1 • Checking...',
+        isHindi: true,
+        language: 'Hindi',
+        isTv: isSeries,
+        isDirectDirectory: true,
+        isGhuriDirect: true,
+      };
+    }
+
+    return {
+      id: 'ghuri-direct',
+      name: 'Ghuri Hindi/HD Direct',
+      url: '',
+      type: 'video',
+      description: 'Not auto-matched — tap to search Ghuri (Hindi Dub / Hollywood) manually',
+      quality: 'Direct',
+      badge: 'Search Ghuri',
+      isHindi: true,
+      language: 'Hindi',
+      isTv: isSeries,
+      isDirectDirectory: true,
+      isGhuriDirect: true,
+    };
+  }, [ghuriMatch, ghuriMatchStatus, isSeries]);
+
+  // Priority #2 Server: Plus Direct HD (fs.plus.net.bd)
   const plusDirectServer = useMemo<StreamServer>(() => {
     const existingDirect = baseServers.find((s) => s.id === 'fsplus-direct');
     if (existingDirect) {
@@ -279,15 +366,15 @@ const VideoPlayer: React.FC<VideoPlayerProps> = ({
         type: 'video',
         description: directoryMatch.isMkv
           ? directoryMatch.canTranscodeMkv
-            ? `Priority Direct MKV (${directoryMatch.video.sizeFormatted || qualityLabel}) • Auto Chrome AAC Audio`
-            : `Priority Direct MKV (${directoryMatch.video.sizeFormatted || qualityLabel}) • VLC & Download Ready`
-          : `Priority Zero-Ads Direct MP4 (${directoryMatch.video.sizeFormatted || qualityLabel})`,
+            ? `Direct MKV (${directoryMatch.video.sizeFormatted || qualityLabel}) • Auto Chrome AAC Audio`
+            : `Direct MKV (${directoryMatch.video.sizeFormatted || qualityLabel}) • VLC & Download Ready`
+          : `Zero-Ads Direct MP4 (${directoryMatch.video.sizeFormatted || qualityLabel})`,
         quality: qualityLabel,
         badge: directoryMatch.isMkv
           ? directoryMatch.canTranscodeMkv
-            ? 'Priority #1 • Chrome MKV'
-            : 'Priority #1 • Direct MKV'
-          : 'Priority #1 • Direct MP4',
+            ? 'Priority #2 • Chrome MKV'
+            : 'Priority #2 • Direct MKV'
+          : 'Priority #2 • Direct MP4',
         isHindi: isIndian,
         language: isIndian ? 'Hindi' : 'Multi',
         isTv: isSeries,
@@ -309,7 +396,7 @@ const VideoPlayer: React.FC<VideoPlayerProps> = ({
         type: 'video',
         description: 'Checking fs.plus.net.bd for ad-free direct HD file...',
         quality: '1080P',
-        badge: 'Priority #1 • Checking...',
+        badge: 'Priority #2 • Checking...',
         isHindi: isIndian,
         language: isIndian ? 'Hindi' : 'Multi',
         isTv: isSeries,
@@ -333,18 +420,18 @@ const VideoPlayer: React.FC<VideoPlayerProps> = ({
   }, [baseServers, directoryMatch, directoryMatchStatus, isIndian, isSeries]);
 
   const servers = useMemo<StreamServer[]>(
-    () => [plusDirectServer, ...baseServers.filter((s) => s.id !== 'fsplus-direct')],
-    [plusDirectServer, baseServers]
+    () => [ghuriDirectServer, plusDirectServer, ...baseServers.filter((s) => s.id !== 'fsplus-direct' && s.id !== 'ghuri-direct')],
+    [ghuriDirectServer, plusDirectServer, baseServers]
   );
 
   const fallbackServer = useMemo<StreamServer>(
-    () => baseServers.find((s) => s.id !== 'fsplus-direct') || baseServers[0],
+    () => baseServers.find((s) => s.id !== 'fsplus-direct' && s.id !== 'ghuri-direct') || baseServers[0],
     [baseServers]
   );
 
   const handleFixApplied = (result: StreamFixResult) => {
     setFixRefreshNonce((n) => n + 1);
-    preferredDirectServerRef.current = result.preferredServerId === 'fsplus-direct';
+    preferredDirectServerRef.current = result.preferredServerId === 'ghuri-direct' || result.preferredServerId === 'fsplus-direct';
     setActiveServerId(result.preferredServerId);
     setIframeKey(k => k + 1);
     setIsLoading(true);
@@ -352,17 +439,21 @@ const VideoPlayer: React.FC<VideoPlayerProps> = ({
     setTimeout(() => setFailoverNotice(null), 5000);
   };
 
-  // Update playback tracking & prioritize Plus Direct HD when movie, season or episode changes
+  // Update playback tracking & prioritize Ghuri Hindi/HD Direct (#1) when movie, season or episode changes
   useEffect(() => {
+    const defaultDirectId = movie.directorySource === 'fs.plus.net.bd' ? 'fsplus-direct' : 'ghuri-direct';
     if (lastMovieIdRef.current !== movie.id) {
       lastMovieIdRef.current = movie.id;
       preferredDirectServerRef.current = true;
-      setActiveServerId('fsplus-direct');
+      setActiveServerId(defaultDirectId);
       setManualDirQuery(movie.title || '');
       setManualDirResults([]);
       setShowManualDirSearch(false);
+      setManualGhuriQuery(movie.title || '');
+      setManualGhuriResults([]);
+      setShowManualGhuriSearch(false);
     } else if (preferredDirectServerRef.current) {
-      setActiveServerId('fsplus-direct');
+      setActiveServerId(defaultDirectId);
     }
 
     setIframeKey(k => k + 1);
@@ -374,9 +465,17 @@ const VideoPlayer: React.FC<VideoPlayerProps> = ({
     }
   }, [movie.id, season, episode, isSeries]);
 
-  // Auto-match current movie / TV episode against fs.plus.net.bd and prioritize it as #1 server
+  // Parallel Auto-Match: Priority #1 Ghuri Hindi/HD Direct (103.96.104.6) -> Priority #2 Plus Direct HD (fs.plus.net.bd) -> Embed Fallback
   useEffect(() => {
     let cancelled = false;
+
+    setGhuriMatch(null);
+    setGhuriUseRemux(false);
+    setGhuriForceVideoTranscode(false);
+    setGhuriAudioTrack(0);
+    setGhuriMatchStatus('checking');
+    ghuriStatusRef.current = 'checking';
+
     setDirectoryMatch(null);
     setUseChromeMkvFix(false);
     setForceVideoTranscode(false);
@@ -384,46 +483,53 @@ const VideoPlayer: React.FC<VideoPlayerProps> = ({
     setShowMkvBanner(true);
     audioCheckDoneRef.current = false;
 
-    if (movie.directorySource === 'fs.plus.net.bd') {
-      setDirectoryMatchStatus('matched');
-      return;
-    }
+    const alreadyFsPlus = movie.directorySource === 'fs.plus.net.bd';
+    setDirectoryMatchStatus(alreadyFsPlus ? 'matched' : 'checking');
+    dirStatusRef.current = alreadyFsPlus ? 'matched' : 'checking';
 
-    setDirectoryMatchStatus('checking');
-
-    matchMovieInDirectory({
+    const matchParams = {
       title: movie.title,
       year: movie.year,
       tmdbId,
+      imdbId: getMovieImdbId(movie),
       isTv: isSeries,
       isIndian,
       season,
       episode,
-    })
+    };
+
+    // 1. Check Ghuri Hindi/HD Direct (Priority #1)
+    matchMovieInGhuri(matchParams)
       .then((res) => {
         if (cancelled) return;
         if (typeof res?.canTranscodeMkv === 'boolean') {
           setHostCanTranscodeMkv(res.canTranscodeMkv);
         }
-        if (res?.found && res.video?.directUrl && isVerifiedFsPlusUrl(res.video.directUrl)) {
-          setDirectoryMatch(res);
-          setDirectoryMatchStatus('matched');
-          const autoEnableMkvFix = Boolean(res.isMkv && res.needsAudioFix && res.canTranscodeMkv);
-          setUseChromeMkvFix(autoEnableMkvFix);
+        if (res?.found && res.videoPath && res.streamUrl) {
+          setGhuriMatch(res);
+          setGhuriMatchStatus('matched');
+          ghuriStatusRef.current = 'matched';
+          setGhuriAudioTrack(typeof res.defaultAudioTrack === 'number' ? res.defaultAudioTrack : 0);
+          setGhuriUseRemux(Boolean(res.needsAudioFix && res.canTranscodeMkv));
+          setGhuriForceVideoTranscode(Boolean(res.needsVideoTranscode));
 
-          if (preferredDirectServerRef.current) {
-            setActiveServerId('fsplus-direct');
+          if (preferredDirectServerRef.current && !alreadyFsPlus) {
+            setActiveServerId('ghuri-direct');
             setIframeKey((k) => k + 1);
           }
           return;
         }
 
-        // Not found on fs.plus.net.bd -> smoothly play fallback #2 server without dead air
-        setDirectoryMatchStatus('not-found');
+        setGhuriMatchStatus('not-found');
+        ghuriStatusRef.current = 'not-found';
         setActiveServerId((curr) => {
-          if (curr === 'fsplus-direct' && fallbackServer) {
-            setFailoverNotice(`Not listed on Plus.net.bd — playing on ${fallbackServer.name}`);
-            setTimeout(() => setFailoverNotice(null), 3800);
+          if (curr !== 'ghuri-direct') return curr;
+          if (dirStatusRef.current === 'matched' || dirStatusRef.current === 'checking') {
+            return 'fsplus-direct';
+          }
+          if (fallbackServer) {
+            setFailoverNotice(`Playing on ${fallbackServer.name}`);
+            setTimeout(() => setFailoverNotice(null), 3200);
             return fallbackServer.id;
           }
           return curr;
@@ -431,9 +537,58 @@ const VideoPlayer: React.FC<VideoPlayerProps> = ({
       })
       .catch(() => {
         if (cancelled) return;
-        setDirectoryMatchStatus('not-found');
-        setActiveServerId((curr) => (curr === 'fsplus-direct' && fallbackServer ? fallbackServer.id : curr));
+        setGhuriMatchStatus('not-found');
+        ghuriStatusRef.current = 'not-found';
+        setActiveServerId((curr) => {
+          if (curr !== 'ghuri-direct') return curr;
+          if (dirStatusRef.current === 'matched' || dirStatusRef.current === 'checking') {
+            return 'fsplus-direct';
+          }
+          return fallbackServer ? fallbackServer.id : curr;
+        });
       });
+
+    // 2. Check Plus Direct HD (Priority #2) in parallel
+    if (!alreadyFsPlus) {
+      matchMovieInDirectory(matchParams)
+        .then((res) => {
+          if (cancelled) return;
+          if (typeof res?.canTranscodeMkv === 'boolean') {
+            setHostCanTranscodeMkv(res.canTranscodeMkv);
+          }
+          if (res?.found && res.video?.directUrl && isVerifiedFsPlusUrl(res.video.directUrl)) {
+            setDirectoryMatch(res);
+            setDirectoryMatchStatus('matched');
+            dirStatusRef.current = 'matched';
+            const autoEnableMkvFix = Boolean(res.isMkv && res.needsAudioFix && res.canTranscodeMkv);
+            setUseChromeMkvFix(autoEnableMkvFix);
+
+            // Auto-select Plus Direct HD only if Ghuri did not match
+            if (preferredDirectServerRef.current && ghuriStatusRef.current === 'not-found') {
+              setActiveServerId('fsplus-direct');
+              setIframeKey((k) => k + 1);
+            }
+            return;
+          }
+
+          setDirectoryMatchStatus('not-found');
+          dirStatusRef.current = 'not-found';
+          setActiveServerId((curr) => {
+            if (curr === 'fsplus-direct' && fallbackServer) {
+              setFailoverNotice(`Playing on ${fallbackServer.name}`);
+              setTimeout(() => setFailoverNotice(null), 3200);
+              return fallbackServer.id;
+            }
+            return curr;
+          });
+        })
+        .catch(() => {
+          if (cancelled) return;
+          setDirectoryMatchStatus('not-found');
+          dirStatusRef.current = 'not-found';
+          setActiveServerId((curr) => (curr === 'fsplus-direct' && fallbackServer ? fallbackServer.id : curr));
+        });
+    }
 
     return () => {
       cancelled = true;
@@ -577,10 +732,16 @@ const VideoPlayer: React.FC<VideoPlayerProps> = ({
     setIframeKey(k => k + 1);
   };
 
-  // Exclude our first-party Chrome MKV remux endpoint from HLS.js so Chrome plays fragmented MP4 natively
+  // Exclude our first-party Chrome MKV / Ghuri HTTPS proxy endpoints from HLS.js so Chrome plays natively
   const isHlsStreamUrl = (url: string | null | undefined): boolean => {
     if (!url) return false;
-    if (url.startsWith('/api/directory/stream') || url.includes('action=stream')) return false;
+    if (
+      url.startsWith('/api/directory/stream') ||
+      url.startsWith('/api/ghuri/stream') ||
+      url.includes('action=stream')
+    ) {
+      return false;
+    }
     return (
       url.includes('.m3u8') ||
       url.includes('/stream') ||
@@ -592,6 +753,17 @@ const VideoPlayer: React.FC<VideoPlayerProps> = ({
   const resolvedVideoUrl = useMemo(() => {
     if (activeServer.type !== 'video') return null;
     if (activeServer.id === 'streamapi-hls') return hlsStreamUrl;
+    if (activeServer.id === 'ghuri-direct') {
+      if (!activeServer.ghuriVideoPath) return null;
+      if (ghuriUseRemux && activeServer.canTranscodeMkv) {
+        return getGhuriStreamUrl(activeServer.ghuriVideoPath, {
+          transcode: true,
+          audioTrack: ghuriAudioTrack,
+          transcodeVideo: ghuriForceVideoTranscode,
+        });
+      }
+      return getGhuriStreamUrl(activeServer.ghuriVideoPath);
+    }
     if (activeServer.id === 'fsplus-direct') {
       if (useChromeMkvFix && activeServer.canTranscodeMkv && activeServer.directoryHref) {
         return getChromeMkvStreamUrl(activeServer.directoryHref, 0, forceVideoTranscode);
@@ -599,7 +771,7 @@ const VideoPlayer: React.FC<VideoPlayerProps> = ({
       return activeServer.rawDirectUrl || activeServer.url || null;
     }
     return activeServer.url || null;
-  }, [activeServer, hlsStreamUrl, useChromeMkvFix, forceVideoTranscode]);
+  }, [activeServer, hlsStreamUrl, useChromeMkvFix, forceVideoTranscode, ghuriUseRemux, ghuriAudioTrack, ghuriForceVideoTranscode]);
 
   // Reset MKV audio monitor whenever active video source changes
   useEffect(() => {
@@ -773,7 +945,56 @@ const VideoPlayer: React.FC<VideoPlayerProps> = ({
     }
   };
 
-  // Group servers into Hindi vs Global (always keep Plus Direct HD at top of every tab!)
+  // Manual Ghuri (103.96.104.6) search & selection inside Server Picker
+  const handleManualGhuriSearch = async (queryOverride?: string) => {
+    const q = (queryOverride ?? manualGhuriQuery).trim();
+    if (q.length < 2) return;
+    setIsManualGhuriSearching(true);
+    setManualGhuriError(null);
+    try {
+      const res = await searchGhuriServer(q);
+      setManualGhuriResults(res.results || []);
+      if (!res.results || res.results.length === 0) {
+        setManualGhuriError(`No matches found on Ghuri for "${q}". Try a shorter title.`);
+      }
+    } catch {
+      setManualGhuriError('Could not search Ghuri right now.');
+    } finally {
+      setIsManualGhuriSearching(false);
+    }
+  };
+
+  const handlePickManualGhuriItem = async (item: GhuriSearchItem) => {
+    setIsManualGhuriSearching(true);
+    setManualGhuriError(null);
+    try {
+      const resolved = await resolveGhuriItem(item, season, episode);
+      if (!resolved?.found || !resolved.videoPath || !resolved.streamUrl) {
+        setManualGhuriError('No playable video file found on that Ghuri entry.');
+        return;
+      }
+      setGhuriMatch(resolved);
+      setGhuriMatchStatus('matched');
+      ghuriStatusRef.current = 'matched';
+      setGhuriAudioTrack(typeof resolved.defaultAudioTrack === 'number' ? resolved.defaultAudioTrack : 0);
+      setGhuriUseRemux(Boolean(resolved.needsAudioFix && resolved.canTranscodeMkv));
+      setGhuriForceVideoTranscode(Boolean(resolved.needsVideoTranscode));
+      preferredDirectServerRef.current = true;
+      setActiveServerId('ghuri-direct');
+      setIframeKey((k) => k + 1);
+      setIsLoading(true);
+      setShowManualGhuriSearch(false);
+      setShowServerModal(false);
+      setFailoverNotice(`Playing from Ghuri Hindi/HD: ${resolved.title || item.title}`);
+      setTimeout(() => setFailoverNotice(null), 3500);
+    } catch {
+      setManualGhuriError('Could not load video from Ghuri.');
+    } finally {
+      setIsManualGhuriSearching(false);
+    }
+  };
+
+  // Group servers into Hindi vs Global (always keep Direct HD servers at top of every tab!)
   const hindiServers = useMemo(
     () => servers.filter((s) => s.isDirectDirectory || s.isHindi),
     [servers]
@@ -784,9 +1005,21 @@ const VideoPlayer: React.FC<VideoPlayerProps> = ({
   );
 
   const handleSelectServer = (serverId: string) => {
+    // If user clicks Ghuri Direct when auto-match didn't find a file, open inline Ghuri search
+    if (serverId === 'ghuri-direct' && ghuriMatchStatus === 'not-found' && !ghuriDirectServer.url) {
+      setShowServerModal(true);
+      setShowManualDirSearch(false);
+      setShowManualGhuriSearch(true);
+      if (manualGhuriResults.length === 0 && movie.title) {
+        handleManualGhuriSearch(movie.title);
+      }
+      return;
+    }
+
     // If user clicks Plus Direct HD when auto-match didn't find a file, open manual search right inside the modal
     if (serverId === 'fsplus-direct' && directoryMatchStatus === 'not-found' && !plusDirectServer.url) {
       setShowServerModal(true);
+      setShowManualGhuriSearch(false);
       setShowManualDirSearch(true);
       if (manualDirResults.length === 0 && movie.title) {
         handleManualDirSearch(movie.title);
@@ -794,7 +1027,7 @@ const VideoPlayer: React.FC<VideoPlayerProps> = ({
       return;
     }
 
-    preferredDirectServerRef.current = serverId === 'fsplus-direct';
+    preferredDirectServerRef.current = serverId === 'ghuri-direct' || serverId === 'fsplus-direct';
     if (serverId !== activeServerId) {
       setActiveServerId(serverId);
       setIframeKey(k => k + 1);
@@ -811,7 +1044,9 @@ const VideoPlayer: React.FC<VideoPlayerProps> = ({
   };
 
   const handleNextServer = () => {
-    const playable = servers.filter((s) => s.id !== 'fsplus-direct' || Boolean(s.url));
+    const playable = servers.filter(
+      (s) => (s.id !== 'fsplus-direct' && s.id !== 'ghuri-direct') || Boolean(s.url)
+    );
     if (playable.length <= 1) return;
     const curIdx = playable.findIndex((s) => s.id === activeServer.id);
     const nextIdx = (curIdx + 1) % playable.length;
@@ -1093,9 +1328,11 @@ const VideoPlayer: React.FC<VideoPlayerProps> = ({
   const hasSubtitles = Boolean((activeServer.subtitleUrl || movie.subtitleUrl || '').trim());
   const isEffectivelyFullscreen = isFullscreen || isForcedLandscape;
   const rawDownloadUrl =
-    activeServer.id === 'fsplus-direct'
-      ? (activeServer.rawDirectUrl || activeServer.url || getStreamRipUrl(movie, season, episode))
-      : getStreamRipUrl(movie, season, episode);
+    activeServer.id === 'ghuri-direct'
+      ? (activeServer.ghuriDownloadUrl || getStreamRipUrl(movie, season, episode))
+      : activeServer.id === 'fsplus-direct'
+        ? (activeServer.rawDirectUrl || activeServer.url || getStreamRipUrl(movie, season, episode))
+        : getStreamRipUrl(movie, season, episode);
 
   return (
     <div 
@@ -1256,6 +1493,94 @@ const VideoPlayer: React.FC<VideoPlayerProps> = ({
 
             {/* Server Cards List */}
             <div className="p-4 sm:p-5 overflow-y-auto flex-1 space-y-2.5">
+              {/* Inline Manual Ghuri (103.96.104.6) Search Panel */}
+              {showManualGhuriSearch && (
+                <div className="p-3.5 rounded-2xl bg-amber-950/35 border border-amber-500/40 space-y-3 mb-2">
+                  <div className="flex items-center justify-between gap-2">
+                    <div className="flex items-center space-x-2">
+                      <Sparkles className="w-4 h-4 text-amber-400 shrink-0" />
+                      <span className="text-xs font-black text-amber-300 uppercase tracking-wide">
+                        Search Ghuri Hindi / HD Server
+                      </span>
+                    </div>
+                    <button
+                      type="button"
+                      onClick={() => setShowManualGhuriSearch(false)}
+                      className="text-gray-400 hover:text-white p-1 rounded-lg hover:bg-white/10 transition"
+                    >
+                      <X className="w-3.5 h-3.5" />
+                    </button>
+                  </div>
+
+                  <form
+                    onSubmit={(e) => {
+                      e.preventDefault();
+                      handleManualGhuriSearch();
+                    }}
+                    className="flex items-center gap-2"
+                  >
+                    <input
+                      type="text"
+                      value={manualGhuriQuery}
+                      onChange={(e) => setManualGhuriQuery(e.target.value)}
+                      placeholder="Search Hindi Dub, Bollywood, Hollywood, Series..."
+                      className="flex-1 bg-zinc-900 border border-white/15 rounded-xl px-3 py-2 text-xs text-white placeholder-gray-500 focus:outline-none focus:border-amber-500"
+                    />
+                    <button
+                      type="submit"
+                      disabled={isManualGhuriSearching}
+                      className="px-3.5 py-2 rounded-xl bg-amber-500 hover:bg-amber-400 text-black font-black text-xs transition flex items-center space-x-1.5 disabled:opacity-50 shrink-0"
+                    >
+                      {isManualGhuriSearching ? (
+                        <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                      ) : (
+                        <Search className="w-3.5 h-3.5" />
+                      )}
+                      <span>Search</span>
+                    </button>
+                  </form>
+
+                  {manualGhuriError && (
+                    <p className="text-[11px] text-amber-300 font-medium">{manualGhuriError}</p>
+                  )}
+
+                  {manualGhuriResults.length > 0 && (
+                    <div className="max-h-44 overflow-y-auto space-y-1.5 pr-1">
+                      {manualGhuriResults.slice(0, 15).map((item, idx) => (
+                        <button
+                          key={`${item.type}-${item.imdbid || item.tvid || idx}-${item.category}`}
+                          type="button"
+                          onClick={() => handlePickManualGhuriItem(item)}
+                          disabled={isManualGhuriSearching}
+                          className="w-full text-left px-3 py-2 rounded-xl bg-zinc-900/90 hover:bg-amber-500/20 border border-white/10 hover:border-amber-500/40 transition flex items-center justify-between gap-2"
+                        >
+                          <div className="flex items-center space-x-2 min-w-0">
+                            {item.type === 'tv' ? (
+                              <Tv className="w-3.5 h-3.5 text-amber-400 shrink-0" />
+                            ) : (
+                              <Play className="w-3.5 h-3.5 text-amber-400 shrink-0" />
+                            )}
+                            <span className="text-xs font-bold text-gray-100 truncate">
+                              {item.title}{item.year ? ` (${item.year})` : ''}
+                            </span>
+                          </div>
+                          <div className="flex items-center gap-1.5 shrink-0">
+                            {item.isHindiDub && (
+                              <span className="text-[9px] font-black px-1.5 py-0.5 rounded bg-amber-500/20 text-amber-300 border border-amber-500/35">
+                                Hindi
+                              </span>
+                            )}
+                            <span className="text-[10px] text-gray-400">
+                              {item.quality || item.category || 'Play'}
+                            </span>
+                          </div>
+                        </button>
+                      ))}
+                    </div>
+                  )}
+                </div>
+              )}
+
               {/* Inline Manual Plus.net.bd Search Panel (opens when user clicks Plus Direct HD on unmatched title) */}
               {showManualDirSearch && (
                 <div className="p-3.5 rounded-2xl bg-emerald-950/35 border border-emerald-500/40 space-y-3 mb-2">
@@ -1352,13 +1677,17 @@ const VideoPlayer: React.FC<VideoPlayerProps> = ({
                       <div className={`p-2.5 rounded-xl shrink-0 ${
                         isCurrent 
                           ? 'bg-red-600 text-white' 
-                          : s.isDirectDirectory
-                            ? 'bg-emerald-500/20 text-emerald-400 group-hover:bg-emerald-500/30'
-                            : s.isHindi 
-                              ? 'bg-amber-500/15 text-amber-400 group-hover:bg-amber-500/25' 
-                              : 'bg-blue-500/15 text-blue-400 group-hover:bg-blue-500/25'
+                          : s.isGhuriDirect
+                            ? 'bg-amber-500/20 text-amber-400 group-hover:bg-amber-500/30'
+                            : s.isDirectDirectory
+                              ? 'bg-emerald-500/20 text-emerald-400 group-hover:bg-emerald-500/30'
+                              : s.isHindi 
+                                ? 'bg-amber-500/15 text-amber-400 group-hover:bg-amber-500/25' 
+                                : 'bg-blue-500/15 text-blue-400 group-hover:bg-blue-500/25'
                       }`}>
-                        {s.isDirectDirectory ? (
+                        {s.isGhuriDirect ? (
+                          <Sparkles className="w-4 h-4" />
+                        ) : s.isDirectDirectory ? (
                           <HardDrive className="w-4 h-4" />
                         ) : s.isHindi ? (
                           <Sparkles className="w-4 h-4" />
@@ -1374,11 +1703,13 @@ const VideoPlayer: React.FC<VideoPlayerProps> = ({
                           </h4>
                           {s.badge && (
                             <span className={`text-[9px] font-bold px-2 py-0.5 rounded-full uppercase tracking-wider ${
-                              s.isDirectDirectory
-                                ? 'bg-emerald-500/20 text-emerald-300 border border-emerald-500/40'
-                                : s.isHindi 
-                                  ? 'bg-amber-500/20 text-amber-300 border border-amber-500/40' 
-                                  : 'bg-blue-500/20 text-blue-300 border border-blue-500/40'
+                              s.isGhuriDirect
+                                ? 'bg-amber-500/20 text-amber-300 border border-amber-500/40'
+                                : s.isDirectDirectory
+                                  ? 'bg-emerald-500/20 text-emerald-300 border border-emerald-500/40'
+                                  : s.isHindi 
+                                    ? 'bg-amber-500/20 text-amber-300 border border-amber-500/40' 
+                                    : 'bg-blue-500/20 text-blue-300 border border-blue-500/40'
                             }`}>
                               {s.badge}
                             </span>
@@ -1657,7 +1988,9 @@ const VideoPlayer: React.FC<VideoPlayerProps> = ({
       {/* 3. MAIN VIDEO STREAMING CANVAS AREA (Full Bleed Viewport) */}
       <main className="absolute inset-0 w-full h-full bg-black flex items-center justify-center overflow-hidden z-10">
         {/* Non-blocking Loading Banner (iframe embeds only) */}
-        {isLoading && !isCustomTheaterVideo && !(activeServer.id === 'fsplus-direct' && !resolvedVideoUrl) && (
+        {isLoading &&
+          !isCustomTheaterVideo &&
+          !((activeServer.id === 'ghuri-direct' || activeServer.id === 'fsplus-direct') && !resolvedVideoUrl) && (
           <div className="absolute top-4 left-1/2 -translate-x-1/2 z-20 pointer-events-none bg-black/80 backdrop-blur-md px-4 py-1.5 rounded-full border border-white/15 flex items-center space-x-2 text-xs font-bold text-gray-200 animate-in fade-in duration-200 shadow-xl">
             <div className="w-3.5 h-3.5 border-2 border-red-500 border-t-transparent rounded-full animate-spin" />
             <span>Connecting {activeServer.name}...</span>
@@ -1665,53 +1998,91 @@ const VideoPlayer: React.FC<VideoPlayerProps> = ({
         )}
 
         {/* Video Player Render - Priority Direct Checking State / Direct MP4 / Chrome MKV Fix / HLS / Standard Iframe */}
-        {activeServer.id === 'fsplus-direct' && !resolvedVideoUrl ? (
-          <div className="flex flex-col items-center justify-center text-center px-6 py-10 space-y-4 max-w-md z-20">
-            <div className="w-14 h-14 rounded-2xl bg-emerald-500/15 border border-emerald-500/40 flex items-center justify-center shadow-lg">
-              {directoryMatchStatus === 'checking' ? (
-                <Loader2 className="w-7 h-7 text-emerald-400 animate-spin" />
-              ) : (
-                <HardDrive className="w-7 h-7 text-emerald-400" />
-              )}
-            </div>
-            <div className="space-y-1">
-              <h3 className="text-base sm:text-lg font-black text-white">
-                {directoryMatchStatus === 'checking'
-                  ? 'Connecting Plus Direct HD...'
-                  : 'Plus Direct HD Ready to Search'}
-              </h3>
-              <p className="text-xs sm:text-sm text-gray-400">
-                {directoryMatchStatus === 'checking'
-                  ? `Finding ad-free direct file for ${movie.title}${isSeries ? ` (S${season}:E${episode})` : ''} on fs.plus.net.bd`
-                  : 'Auto-match did not find an exact folder name. Search manually or switch to another server.'}
-              </p>
-            </div>
-            <div className="flex flex-wrap items-center justify-center gap-2 pt-1">
-              {fallbackServer && (
-                <button
-                  type="button"
-                  onClick={() => handleSelectServer(fallbackServer.id)}
-                  className="px-4 py-2 rounded-full bg-white text-black font-black text-xs hover:bg-gray-200 transition active:scale-95"
-                >
-                  Play on {fallbackServer.name}
-                </button>
-              )}
-              <button
-                type="button"
-                onClick={() => {
-                  setShowServerModal(true);
-                  setShowManualDirSearch(true);
-                  if (manualDirResults.length === 0 && movie.title) {
-                    handleManualDirSearch(movie.title);
-                  }
-                }}
-                className="px-4 py-2 rounded-full bg-emerald-500/20 hover:bg-emerald-500/35 text-emerald-300 border border-emerald-500/40 font-bold text-xs transition active:scale-95"
+        {(activeServer.id === 'ghuri-direct' || activeServer.id === 'fsplus-direct') && !resolvedVideoUrl ? (() => {
+          const isGhuri = activeServer.id === 'ghuri-direct';
+          const isChecking = isGhuri ? ghuriMatchStatus === 'checking' : directoryMatchStatus === 'checking';
+          return (
+            <div className="flex flex-col items-center justify-center text-center px-6 py-10 space-y-4 max-w-md z-20">
+              <div
+                className={`w-14 h-14 rounded-2xl border flex items-center justify-center shadow-lg ${
+                  isGhuri
+                    ? 'bg-amber-500/15 border-amber-500/40'
+                    : 'bg-emerald-500/15 border-emerald-500/40'
+                }`}
               >
-                Search Plus.net.bd
-              </button>
+                {isChecking ? (
+                  <Loader2 className={`w-7 h-7 animate-spin ${isGhuri ? 'text-amber-400' : 'text-emerald-400'}`} />
+                ) : isGhuri ? (
+                  <Sparkles className="w-7 h-7 text-amber-400" />
+                ) : (
+                  <HardDrive className="w-7 h-7 text-emerald-400" />
+                )}
+              </div>
+              <div className="space-y-1">
+                <h3 className="text-base sm:text-lg font-black text-white">
+                  {isChecking
+                    ? isGhuri
+                      ? 'Connecting Ghuri Hindi/HD Direct...'
+                      : 'Connecting Plus Direct HD...'
+                    : isGhuri
+                      ? 'Ghuri Hindi/HD Ready to Search'
+                      : 'Plus Direct HD Ready to Search'}
+                </h3>
+                <p className="text-xs sm:text-sm text-gray-400">
+                  {isChecking
+                    ? isGhuri
+                      ? `Finding Hindi Dubbed & Direct HD stream for ${movie.title}${isSeries ? ` (S${season}:E${episode})` : ''} on Ghuri Server`
+                      : `Finding ad-free direct file for ${movie.title}${isSeries ? ` (S${season}:E${episode})` : ''} on fs.plus.net.bd`
+                    : isGhuri
+                      ? 'Auto-match did not find an exact title on Ghuri. Search Ghuri manually or play on another server.'
+                      : 'Auto-match did not find an exact folder name. Search manually or switch to another server.'}
+                </p>
+              </div>
+              <div className="flex flex-wrap items-center justify-center gap-2 pt-1">
+                {fallbackServer && (
+                  <button
+                    type="button"
+                    onClick={() => handleSelectServer(fallbackServer.id)}
+                    className="px-4 py-2 rounded-full bg-white text-black font-black text-xs hover:bg-gray-200 transition active:scale-95"
+                  >
+                    Play on {fallbackServer.name}
+                  </button>
+                )}
+                {isGhuri ? (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setShowServerModal(true);
+                      setShowManualGhuriSearch(true);
+                      setShowManualDirSearch(false);
+                      if (manualGhuriResults.length === 0 && movie.title) {
+                        handleManualGhuriSearch(movie.title);
+                      }
+                    }}
+                    className="px-4 py-2 rounded-full bg-amber-500/20 hover:bg-amber-500/35 text-amber-300 border border-amber-500/40 font-bold text-xs transition active:scale-95"
+                  >
+                    Search Ghuri
+                  </button>
+                ) : (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setShowServerModal(true);
+                      setShowManualDirSearch(true);
+                      setShowManualGhuriSearch(false);
+                      if (manualDirResults.length === 0 && movie.title) {
+                        handleManualDirSearch(movie.title);
+                      }
+                    }}
+                    className="px-4 py-2 rounded-full bg-emerald-500/20 hover:bg-emerald-500/35 text-emerald-300 border border-emerald-500/40 font-bold text-xs transition active:scale-95"
+                  >
+                    Search Plus.net.bd
+                  </button>
+                )}
+              </div>
             </div>
-          </div>
-        ) : activeServer.type === 'video' ? (
+          );
+        })() : activeServer.type === 'video' ? (
           <>
             <video 
               ref={videoRef}
@@ -1792,6 +2163,24 @@ const VideoPlayer: React.FC<VideoPlayerProps> = ({
                   setDuration(vid.duration);
                 }
                 if (
+                  activeServer.id === 'ghuri-direct' &&
+                  !ghuriUseRemux &&
+                  !audioCheckDoneRef.current
+                ) {
+                  if (vid.currentTime >= 1.8 && !vid.paused && !vid.muted && vid.volume > 0) {
+                    audioCheckDoneRef.current = true;
+                    const silentAudio =
+                      (typeof vid.webkitAudioDecodedByteCount === 'number' &&
+                        vid.webkitAudioDecodedByteCount === 0) ||
+                      vid.mozHasAudio === false;
+                    if (silentAudio && activeServer.canTranscodeMkv) {
+                      setGhuriUseRemux(true);
+                      setFailoverNotice('Silent audio detected — switching to Chrome Stereo AAC...');
+                      setTimeout(() => setFailoverNotice(null), 4000);
+                    }
+                  }
+                }
+                if (
                   activeServer.id === 'fsplus-direct' &&
                   activeServer.isMkv &&
                   !useChromeMkvFix &&
@@ -1819,6 +2208,29 @@ const VideoPlayer: React.FC<VideoPlayerProps> = ({
               }}
               onError={() => {
                 setIsLoading(false);
+                if (activeServer.id === 'ghuri-direct') {
+                  if (activeServer.canTranscodeMkv && !ghuriUseRemux) {
+                    setGhuriUseRemux(true);
+                    setIsLoading(true);
+                    setFailoverNotice('Optimizing Ghuri stream for Chrome playback...');
+                    setTimeout(() => setFailoverNotice(null), 4000);
+                  } else if (activeServer.canTranscodeMkv && ghuriUseRemux && !ghuriForceVideoTranscode) {
+                    setGhuriForceVideoTranscode(true);
+                    setIsLoading(true);
+                    setFailoverNotice('HEVC/x265 detected — enabling full Chrome video + audio fix...');
+                    setTimeout(() => setFailoverNotice(null), 4000);
+                  } else {
+                    const nextFallback = plusDirectServer.url ? plusDirectServer : fallbackServer;
+                    if (nextFallback) {
+                      preferredDirectServerRef.current = nextFallback.id === 'fsplus-direct';
+                      setActiveServerId(nextFallback.id);
+                      setIframeKey((k) => k + 1);
+                      setFailoverNotice(`Ghuri stream unavailable — switched to ${nextFallback.name}`);
+                      setTimeout(() => setFailoverNotice(null), 4000);
+                    }
+                  }
+                  return;
+                }
                 if (activeServer.id === 'fsplus-direct' && activeServer.isMkv) {
                   if (activeServer.canTranscodeMkv && !useChromeMkvFix) {
                     setUseChromeMkvFix(true);
@@ -2083,7 +2495,7 @@ const VideoPlayer: React.FC<VideoPlayerProps> = ({
                         <span className="text-white/45 mx-1">/</span>
                         <span className="text-white/75">{formatPlayerTime(duration)}</span>
                       </>
-                    ) : useChromeMkvFix ? (
+                    ) : (useChromeMkvFix || ghuriUseRemux) ? (
                       <span className="text-white/50 ml-1.5 text-[10px]">Live AAC</span>
                     ) : null}
                   </span>
@@ -2217,7 +2629,7 @@ const VideoPlayer: React.FC<VideoPlayerProps> = ({
                         <span className="text-white/45 mx-1.5">/</span>
                         <span className="text-white/75">{formatPlayerTime(duration)}</span>
                       </>
-                    ) : useChromeMkvFix ? (
+                    ) : (useChromeMkvFix || ghuriUseRemux) ? (
                       <span className="text-white/50 ml-2 text-[11px]">Live AAC</span>
                     ) : null}
                   </span>
@@ -2478,6 +2890,100 @@ const VideoPlayer: React.FC<VideoPlayerProps> = ({
             </div>
           )}
 
+          {/* Multi-Audio Tracks (for Ghuri Hindi / Dual-Audio Direct) */}
+          {activeServer.id === 'ghuri-direct' &&
+            activeServer.ghuriAudioTracks &&
+            activeServer.ghuriAudioTracks.length > 0 && (
+              <div className="px-3 py-2 space-y-1.5 border-t border-white/5">
+                <div className="flex items-center gap-2 text-white/70 font-medium">
+                  <Headphones className="w-4 h-4" />
+                  <span>Audio Track</span>
+                </div>
+                <div className="flex flex-wrap gap-1.5">
+                  {activeServer.ghuriAudioTracks.map((track) => (
+                    <button
+                      key={track.index}
+                      type="button"
+                      onClick={() => {
+                        setGhuriAudioTrack(track.index);
+                        const needsRemuxForTrack =
+                          track.index > 0 || Boolean(activeServer.needsAudioFix);
+                        setGhuriUseRemux(needsRemuxForTrack && Boolean(activeServer.canTranscodeMkv));
+                        setGhuriForceVideoTranscode(false);
+                        audioCheckDoneRef.current = false;
+                        setIsLoading(true);
+                        setShowSettingsMenu(false);
+                        setFailoverNotice(`Audio: ${track.label}`);
+                        setTimeout(() => setFailoverNotice(null), 2500);
+                      }}
+                      className={`px-2.5 py-1 rounded-lg text-[11px] font-semibold transition ${
+                        ghuriAudioTrack === track.index
+                          ? 'bg-[#e50914] text-white'
+                          : 'bg-white/5 hover:bg-white/15 text-white/80'
+                      }`}
+                    >
+                      {track.label}
+                    </button>
+                  ))}
+                </div>
+              </div>
+            )}
+
+          {/* Ghuri Chrome Playback Fix & Release Search */}
+          {activeServer.id === 'ghuri-direct' && (
+            <div className="px-3 py-2 space-y-1.5 border-t border-white/5">
+              <div className="flex items-center gap-2 text-white/70 font-medium">
+                <Wrench className="w-4 h-4" />
+                <span>Ghuri Playback Tools</span>
+              </div>
+              <div className="flex flex-wrap gap-1.5">
+                {activeServer.canTranscodeMkv && (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setGhuriUseRemux((prev) => !prev);
+                      setGhuriForceVideoTranscode(false);
+                      audioCheckDoneRef.current = false;
+                      setIsLoading(true);
+                    }}
+                    className={`px-2.5 py-1.5 rounded-lg text-[11px] font-semibold transition ${
+                      ghuriUseRemux ? 'bg-emerald-600 text-white' : 'bg-white/10 hover:bg-white/20 text-white'
+                    }`}
+                  >
+                    {ghuriUseRemux ? 'AAC Fix: On' : 'Enable AAC Fix'}
+                  </button>
+                )}
+                {activeServer.canTranscodeMkv && ghuriUseRemux && !ghuriForceVideoTranscode && (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setGhuriForceVideoTranscode(true);
+                      setIsLoading(true);
+                    }}
+                    className="px-2.5 py-1.5 rounded-lg text-[11px] font-semibold bg-white/10 hover:bg-white/20 text-white transition"
+                  >
+                    Fix Black Screen
+                  </button>
+                )}
+                <button
+                  type="button"
+                  onClick={() => {
+                    setShowSettingsMenu(false);
+                    setShowServerModal(true);
+                    setShowManualGhuriSearch(true);
+                    setShowManualDirSearch(false);
+                    if (manualGhuriResults.length === 0 && movie.title) {
+                      handleManualGhuriSearch(movie.title);
+                    }
+                  }}
+                  className="px-2.5 py-1.5 rounded-lg text-[11px] font-semibold bg-amber-500/20 hover:bg-amber-500/35 text-amber-200 transition"
+                >
+                  Change Ghuri Release
+                </button>
+              </div>
+            </div>
+          )}
+
           {/* Chrome MKV Tools (when playing an MKV file) */}
           {activeServer.id === 'fsplus-direct' && activeServer.isMkv && (
             <div className="px-3 py-2 space-y-1.5 border-t border-white/5">
@@ -2541,12 +3047,16 @@ const VideoPlayer: React.FC<VideoPlayerProps> = ({
               href={rawDownloadUrl}
               target="_blank"
               rel="noopener noreferrer"
-              download={activeServer.id === 'fsplus-direct' ? true : undefined}
+              download={activeServer.id === 'ghuri-direct' || activeServer.id === 'fsplus-direct' ? true : undefined}
               onClick={() => setShowSettingsMenu(false)}
               className="w-full px-3 py-2.5 rounded-xl hover:bg-white/10 flex items-center gap-2.5 text-white/90 font-medium transition"
             >
               <Download className="w-4 h-4 text-white/70" />
-              <span>{activeServer.id === 'fsplus-direct' ? 'Direct Download' : 'Download via StreamRip'}</span>
+              <span>
+                {activeServer.id === 'ghuri-direct' || activeServer.id === 'fsplus-direct'
+                  ? 'Direct Download'
+                  : 'Download via StreamRip'}
+              </span>
             </a>
 
             {onOpenChat && (

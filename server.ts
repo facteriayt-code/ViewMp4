@@ -2982,6 +2982,882 @@ Recommend exactly ONE great movie they would love. Provide response in format:
   apiRouter.get("/directory/match", handleDirectoryMatch);
   apiRouter.get("/directory/stream", handleDirectoryStream);
 
+  // ============================================================
+  // GHURI HINDI/HD DIRECT STREAM SERVER (http://103.96.104.6)
+  // Strict origin-pinned catalog search, auto-match, audio-track probe,
+  // HTTPS Range reverse-proxy, and live FFmpeg MKV/audio-track remuxer.
+  // ============================================================
+  const GHURI_ORIGIN = "http://103.96.104.6";
+  const GHURI_ALLOWED_PREFIX = "/data_content/";
+  const GHURI_FETCH_HEADERS = {
+    "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0.0.0 Safari/537.36",
+    "Accept": "text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8",
+    "Referer": `${GHURI_ORIGIN}/`,
+  };
+
+  const HAS_FFPROBE = (() => {
+    try {
+      const check = spawnSync("ffprobe", ["-version"], { stdio: "ignore", timeout: 3000 });
+      return check.status === 0;
+    } catch {
+      return false;
+    }
+  })();
+
+  function decodeHtmlEntities(str: string): string {
+    return String(str || "")
+      .replace(/&amp;/g, "&")
+      .replace(/&lt;/g, "<")
+      .replace(/&gt;/g, ">")
+      .replace(/&quot;/g, '"')
+      .replace(/&#39;|&#x27;/g, "'")
+      .replace(/&nbsp;/g, " ")
+      .trim();
+  }
+
+  function formatGhuriBytes(bytes: number | null): string {
+    if (bytes === null || !Number.isFinite(bytes) || bytes <= 0) return "";
+    const units = ["B", "KB", "MB", "GB", "TB"];
+    let val = bytes;
+    let idx = 0;
+    while (val >= 1024 && idx < units.length - 1) {
+      val /= 1024;
+      idx++;
+    }
+    return `${val >= 10 ? val.toFixed(1) : val.toFixed(2)} ${units[idx]}`;
+  }
+
+  // Strictly sanitize client-provided Ghuri video path (no SSRF, no traversal, must stay under /data_content/)
+  function sanitizeGhuriVideoPath(rawPath: string): string | null {
+    const input = String(rawPath || "").trim();
+    if (!input || input.length > 768) return null;
+    if (input.includes("\\") || input.includes("\0") || /[\r\n]/.test(input)) return null;
+    if (/^[a-zA-Z][a-zA-Z0-9+.-]*:/.test(input) || input.startsWith("//")) return null;
+
+    let decoded = input;
+    try {
+      decoded = decodeURIComponent(input);
+    } catch {
+      return null;
+    }
+    if (decoded.includes("..") || decoded.includes("\\") || decoded.includes("@")) return null;
+
+    const segments = decoded.split("/").filter(Boolean);
+    if (segments.length < 2 || segments[0] !== "data_content") return null;
+
+    const encodedPath = "/" + segments.map(seg => encodeURIComponent(seg).replace(/[!'()*]/g, c => `%${c.charCodeAt(0).toString(16).toUpperCase()}`)).join("/");
+    if (!encodedPath.startsWith(GHURI_ALLOWED_PREFIX)) return null;
+
+    const extMatch = encodedPath.match(/\.([a-zA-Z0-9]{2,5})$/);
+    const ext = extMatch ? extMatch[1].toLowerCase() : "";
+    if (!VIDEO_EXTENSIONS.has(ext)) return null;
+
+    const verified = new URL(encodedPath, GHURI_ORIGIN);
+    if (verified.origin !== GHURI_ORIGIN || !verified.pathname.startsWith(GHURI_ALLOWED_PREFIX)) return null;
+    return encodedPath;
+  }
+
+  // Extract a sanitized /data_content/... path from a raw <source src="..."> found on Ghuri's HTML page
+  function extractGhuriVideoPathFromSource(rawSrc: string): string | null {
+    const cleaned = decodeHtmlEntities(rawSrc || "").trim();
+    if (!cleaned) return null;
+    let candidate = cleaned;
+    if (/^https?:\/\//i.test(cleaned)) {
+      try {
+        const parsed = new URL(cleaned.replace(/\s/g, "%20"));
+        if (parsed.origin !== GHURI_ORIGIN) return null;
+        candidate = parsed.pathname;
+      } catch {
+        return null;
+      }
+    } else {
+      // Ghuri TV pages sometimes use relative paths like "../../../data_content/Tv_Shows/..."
+      const idx = cleaned.indexOf("data_content/");
+      if (idx === -1) return null;
+      candidate = "/" + cleaned.slice(idx);
+    }
+    // Collapse accidental double slashes from Ghuri's PHP templates
+    candidate = candidate.replace(/\/{2,}/g, "/");
+    return sanitizeGhuriVideoPath(candidate);
+  }
+
+  interface GhuriSearchItem {
+    type: "movie" | "tv";
+    title: string;
+    year: number | null;
+    category: string;
+    quality: string;
+    imdbid?: string;
+    tvid?: string;
+    isHindiDub: boolean;
+  }
+
+  async function searchGhuriCatalog(query: string): Promise<GhuriSearchItem[]> {
+    const cleanQ = String(query || "").trim().slice(0, 80);
+    if (cleanQ.length < 2) return [];
+
+    const cacheKey = `ghuri_search:${cleanQ.toLowerCase()}`;
+    const cached = getApiCache<GhuriSearchItem[]>(cacheKey);
+    if (cached) return cached;
+
+    const controller = new AbortController();
+    const timer = setTimeout(() => controller.abort(), 8000);
+    try {
+      const resp = await fetch(`${GHURI_ORIGIN}/rpc.php`, {
+        method: "POST",
+        headers: {
+          ...GHURI_FETCH_HEADERS,
+          "Content-Type": "application/x-www-form-urlencoded",
+          "X-Requested-With": "XMLHttpRequest",
+        },
+        body: new URLSearchParams({ queryString: cleanQ }).toString(),
+        signal: controller.signal as any,
+      });
+      if (!resp.ok) return [];
+      const html = await resp.text();
+      const results: GhuriSearchItem[] = [];
+      const anchorRegex = /<a\s+href="([^"]+)"[^>]*>([\s\S]*?)<\/a>/gi;
+      let match: RegExpExecArray | null;
+
+      while ((match = anchorRegex.exec(html)) !== null) {
+        const href = decodeHtmlEntities(match[1]);
+        const inner = match[2];
+        const headingMatch = inner.match(/<div class="searchheading"[^>]*>([\s\S]*?)<\/div>/i);
+        const detailsMatch = inner.match(/<div class="details"[^>]*>([\s\S]*?)<\/div>/i);
+        const rawTitle = decodeHtmlEntities((headingMatch?.[1] || "").replace(/<[^>]+>/g, ""));
+        const rawDetails = decodeHtmlEntities((detailsMatch?.[1] || "").replace(/<[^>]+>/g, " "));
+        if (!rawTitle) continue;
+
+        const yearMatch = rawTitle.match(/\((19\d{2}|20\d{2})\)/);
+        const year = yearMatch ? parseInt(yearMatch[1], 10) : null;
+
+        if (href.includes("movie.php")) {
+          const imdbMatch = href.match(/imdbid=(tt\d{5,12})/i);
+          const catMatch = href.match(/cat=([^&]+)/i);
+          if (!imdbMatch) continue;
+          const cat = catMatch ? decodeHtmlEntities(decodeURIComponent(catMatch[1].replace(/\+/g, " "))) : "Hollywood";
+          const detailParts = rawDetails.split("||").map(s => s.trim());
+          const quality = detailParts[1] || "HD 1080p";
+          const isHindiDub = /hindi|bollywood|south hindi|dubbed/i.test(`${cat} ${rawTitle} ${rawDetails}`);
+          results.push({
+            type: "movie",
+            title: rawTitle,
+            year,
+            category: cat,
+            quality,
+            imdbid: imdbMatch[1],
+            isHindiDub,
+          });
+        } else if (href.includes("single-tvseries.php")) {
+          const tvidMatch = href.match(/tvid=(\d{1,12})/i);
+          if (!tvidMatch) continue;
+          const catMatch = rawDetails.match(/Category\s*:\s*([^<\n]+?)(?:\s+filesize|$)/i);
+          const cat = catMatch ? catMatch[1].trim() : "TV Series";
+          const isHindiDub = /hindi|indian|dubbed/i.test(`${cat} ${rawTitle}`);
+          results.push({
+            type: "tv",
+            title: rawTitle,
+            year,
+            category: cat,
+            quality: "HD",
+            tvid: tvidMatch[1],
+            isHindiDub,
+          });
+        }
+      }
+
+      setApiCache(cacheKey, results, 600);
+      return results;
+    } catch {
+      return [];
+    } finally {
+      clearTimeout(timer);
+    }
+  }
+
+  interface GhuriAudioTrackInfo {
+    index: number;
+    codec: string;
+    channels: number;
+    language: string;
+    label: string;
+  }
+
+  interface GhuriProbeInfo {
+    videoCodec: string;
+    audioTracks: GhuriAudioTrackInfo[];
+    needsAudioFix: boolean;
+    needsVideoTranscode: boolean;
+  }
+
+  const LANG_CODE_LABELS: Record<string, string> = {
+    hin: "Hindi",
+    hi: "Hindi",
+    eng: "English",
+    en: "English",
+    ben: "Bengali",
+    bn: "Bengali",
+    tam: "Tamil",
+    ta: "Tamil",
+    tel: "Telugu",
+    te: "Telugu",
+    mal: "Malayalam",
+    kan: "Kannada",
+    kor: "Korean",
+    jpn: "Japanese",
+    spa: "Spanish",
+    fre: "French",
+    fra: "French",
+    und: "Original",
+  };
+
+  async function probeGhuriVideoTracks(videoPath: string): Promise<GhuriProbeInfo | null> {
+    if (!HAS_FFPROBE) return null;
+    const cacheKey = `ghuri_probe:${videoPath}`;
+    const cached = getApiCache<GhuriProbeInfo>(cacheKey);
+    if (cached) return cached;
+
+    const targetUrl = new URL(videoPath, GHURI_ORIGIN).toString();
+    return new Promise((resolve) => {
+      const ff = spawn(
+        "ffprobe",
+        [
+          "-v", "error",
+          "-show_entries", "stream=index,codec_type,codec_name,channels:stream_tags=language,title",
+          "-of", "json",
+          targetUrl,
+        ],
+        { shell: false, stdio: ["ignore", "pipe", "ignore"] }
+      );
+
+      let stdout = "";
+      const timer = setTimeout(() => {
+        try { ff.kill("SIGKILL"); } catch {}
+        resolve(null);
+      }, 4500);
+
+      ff.stdout.on("data", (chunk: Buffer) => {
+        stdout += chunk.toString("utf8");
+        if (stdout.length > 65536) {
+          try { ff.kill("SIGKILL"); } catch {}
+        }
+      });
+
+      ff.on("error", () => {
+        clearTimeout(timer);
+        resolve(null);
+      });
+
+      ff.on("close", () => {
+        clearTimeout(timer);
+        try {
+          const parsed = JSON.parse(stdout);
+          const streams: any[] = Array.isArray(parsed?.streams) ? parsed.streams : [];
+          let videoCodec = "h264";
+          const audioTracks: GhuriAudioTrackInfo[] = [];
+
+          for (const st of streams) {
+            if (st.codec_type === "video" && st.codec_name !== "mjpeg" && st.codec_name !== "png") {
+              if (videoCodec === "h264" || st.codec_name) {
+                videoCodec = String(st.codec_name || "h264").toLowerCase();
+              }
+            } else if (st.codec_type === "audio") {
+              const rawLang = String(st.tags?.language || "").toLowerCase().trim();
+              const rawTitle = String(st.tags?.title || "").trim();
+              const cleanTitle = rawTitle.replace(/\|.*$/, "").replace(/\[.*?\]/g, "").trim();
+              const langName =
+                LANG_CODE_LABELS[rawLang] ||
+                (cleanTitle.length >= 2 && cleanTitle.length <= 24 ? cleanTitle : "") ||
+                (rawLang ? rawLang.toUpperCase() : `Track ${audioTracks.length + 1}`);
+              const codec = String(st.codec_name || "aac").toLowerCase();
+              const channels = Number(st.channels) || 2;
+              audioTracks.push({
+                index: audioTracks.length,
+                codec,
+                channels,
+                language: rawLang || "und",
+                label: langName,
+              });
+            }
+          }
+
+          const chromeUnsupportedAudio = new Set(["ac3", "eac3", "dts", "dca", "truehd", "mlp", "flac"]);
+          const chromeUnsupportedVideo = new Set(["hevc", "h265", "mpeg2video", "mpeg4", "msmpeg4v3", "wmv3"]);
+          const primaryAudio = audioTracks[0];
+          const needsAudioFix = primaryAudio ? chromeUnsupportedAudio.has(primaryAudio.codec) : false;
+          const needsVideoTranscode = chromeUnsupportedVideo.has(videoCodec);
+
+          const info: GhuriProbeInfo = {
+            videoCodec,
+            audioTracks,
+            needsAudioFix,
+            needsVideoTranscode,
+          };
+          setApiCache(cacheKey, info, 1800);
+          resolve(info);
+        } catch {
+          resolve(null);
+        }
+      });
+    });
+  }
+
+  async function verifyGhuriVideoReachable(videoPath: string): Promise<{ ok: boolean; sizeBytes: number | null }> {
+    const controller = new AbortController();
+    const timer = setTimeout(() => controller.abort(), 5000);
+    try {
+      const targetUrl = new URL(videoPath, GHURI_ORIGIN).toString();
+      const headRes = await fetch(targetUrl, {
+        method: "HEAD",
+        headers: GHURI_FETCH_HEADERS,
+        signal: controller.signal as any,
+      });
+      if (headRes.ok || headRes.status === 206) {
+        const len = parseInt(headRes.headers.get("content-length") || "", 10);
+        return { ok: true, sizeBytes: Number.isFinite(len) && len > 0 ? len : null };
+      }
+      return { ok: false, sizeBytes: null };
+    } catch {
+      return { ok: false, sizeBytes: null };
+    } finally {
+      clearTimeout(timer);
+    }
+  }
+
+  async function buildGhuriResolvedPayload(params: {
+    videoPath: string;
+    title: string;
+    category: string;
+    quality: string;
+    isHindiDub: boolean;
+    imdbid?: string;
+    tvid?: string;
+  }) {
+    const reach = await verifyGhuriVideoReachable(params.videoPath);
+    if (!reach.ok) return null;
+
+    const decodedName = decodeURIComponent(params.videoPath.split("/").pop() || "video.mp4");
+    const extMatch = decodedName.match(/\.([a-zA-Z0-9]{2,5})$/);
+    const extension = extMatch ? extMatch[1].toLowerCase() : "mp4";
+    const isMkv = extension === "mkv";
+
+    const probe = await probeGhuriVideoTracks(params.videoPath);
+    const hasHindiAudioTrack = Boolean(
+      probe?.audioTracks.some(t => /hin|hindi/i.test(`${t.language} ${t.label}`))
+    );
+    const isHindiDub = params.isHindiDub || hasHindiAudioTrack;
+    const needsAudioFix =
+      probe !== null
+        ? probe.needsAudioFix || probe.needsVideoTranscode
+        : isMkv && isLikelyIncompatibleChromeAudio(decodedName);
+    const needsVideoTranscode = Boolean(probe?.needsVideoTranscode);
+    const hindiTrackIdx = probe?.audioTracks.findIndex(t => /hin|hindi/i.test(`${t.language} ${t.label}`)) ?? -1;
+    const preferredAudioTrack = hindiTrackIdx >= 0 ? hindiTrackIdx : 0;
+
+    // If a multi-track MKV has Hindi on track > 0, or uses AC3/DTS/HEVC, FFmpeg remux selects the Hindi track cleanly
+    const shouldDefaultRemux =
+      HAS_FFMPEG && (needsAudioFix || needsVideoTranscode || (isMkv && preferredAudioTrack > 0));
+
+    const directProxyUrl = `/api/ghuri/stream?path=${encodeURIComponent(params.videoPath)}`;
+    const transcodeQs = new URLSearchParams({
+      path: params.videoPath,
+      transcode: "1",
+      audioTrack: String(preferredAudioTrack),
+    });
+    if (needsVideoTranscode) transcodeQs.set("transcodeVideo", "true");
+    const transcodeStreamUrl = HAS_FFMPEG ? `/api/ghuri/stream?${transcodeQs.toString()}` : null;
+
+    return {
+      success: true,
+      found: true,
+      source: GHURI_ORIGIN,
+      title: params.title,
+      category: params.category,
+      quality: params.quality || (extension.toUpperCase()),
+      isHindiDub,
+      imdbid: params.imdbid,
+      tvid: params.tvid,
+      videoPath: params.videoPath,
+      fileName: decodedName,
+      extension,
+      sizeBytes: reach.sizeBytes,
+      sizeFormatted: formatGhuriBytes(reach.sizeBytes),
+      isMkv,
+      needsAudioFix: shouldDefaultRemux,
+      needsVideoTranscode,
+      canTranscodeMkv: HAS_FFMPEG,
+      audioTracks: probe?.audioTracks || [],
+      defaultAudioTrack: preferredAudioTrack,
+      streamUrl: directProxyUrl,
+      transcodeStreamUrl,
+      downloadUrl: directProxyUrl + "&download=1",
+    };
+  }
+
+  async function resolveGhuriMoviePage(imdbid: string, category: string, fallbackTitle: string, quality: string, isHindiDub: boolean) {
+    if (!/^tt\d{5,12}$/i.test(imdbid)) return null;
+    const cleanCat = String(category || "Hollywood").trim();
+    if (!/^[a-zA-Z0-9\s\-&]{1,40}$/.test(cleanCat)) return null;
+
+    const url = `${GHURI_ORIGIN}/movie.php?imdbid=${encodeURIComponent(imdbid)}&cat=${encodeURIComponent(cleanCat)}`;
+    const controller = new AbortController();
+    const timer = setTimeout(() => controller.abort(), 8000);
+    try {
+      const resp = await fetch(url, { headers: GHURI_FETCH_HEADERS, signal: controller.signal as any });
+      if (!resp.ok) return null;
+      const html = await resp.text();
+
+      const sourceMatches = Array.from(html.matchAll(/<source\s+[^>]*src="([^"]+)"/gi));
+      let videoPath: string | null = null;
+      for (const m of sourceMatches) {
+        const extracted = extractGhuriVideoPathFromSource(m[1]);
+        if (extracted) {
+          videoPath = extracted;
+          break;
+        }
+      }
+      if (!videoPath) {
+        const dlMatch = html.match(/href="(http:\/\/103\.96\.104\.6\/data_content\/[^"]+\.(?:mp4|mkv|webm|m4v))"/i);
+        if (dlMatch) videoPath = extractGhuriVideoPathFromSource(dlMatch[1]);
+      }
+      if (!videoPath) return null;
+
+      return buildGhuriResolvedPayload({
+        videoPath,
+        title: fallbackTitle,
+        category: cleanCat,
+        quality,
+        isHindiDub,
+        imdbid,
+      });
+    } catch {
+      return null;
+    } finally {
+      clearTimeout(timer);
+    }
+  }
+
+  async function resolveGhuriTvEpisode(tvid: string, season: number, episode: number, fallbackTitle: string, category: string, isHindiDub: boolean) {
+    if (!/^\d{1,12}$/.test(tvid)) return null;
+    const showUrl = `${GHURI_ORIGIN}/single-tvseries.php?epiid=000&tvid=${encodeURIComponent(tvid)}`;
+    const controller = new AbortController();
+    const timer = setTimeout(() => controller.abort(), 8000);
+    try {
+      const showResp = await fetch(showUrl, { headers: GHURI_FETCH_HEADERS, signal: controller.signal as any });
+      if (!showResp.ok) return null;
+      const showHtml = await showResp.text();
+
+      // Locate target season pane (#tabs_i2-pane{season}) and find exact episode link
+      const paneMarker = `id="tabs_i2-pane${season}"`;
+      const paneStart = showHtml.indexOf(paneMarker);
+      if (paneStart === -1) return null;
+
+      const nextPaneStart = showHtml.indexOf('id="tabs_i2-pane', paneStart + paneMarker.length);
+      const paneHtml = nextPaneStart > paneStart
+        ? showHtml.slice(paneStart, nextPaneStart)
+        : showHtml.slice(paneStart, paneStart + 18000);
+
+      const epRegex = /<a\s+href="single-tvseries\.php\?epiid=(\d+)&(?:amp;)?tvid=\d+"[^>]*>\s*(\d+)\s*<\/a>/gi;
+      let targetEpiId: string | null = null;
+      let firstEpiId: string | null = null;
+      let epMatch: RegExpExecArray | null;
+      while ((epMatch = epRegex.exec(paneHtml)) !== null) {
+        if (!firstEpiId) firstEpiId = epMatch[1];
+        if (parseInt(epMatch[2], 10) === episode) {
+          targetEpiId = epMatch[1];
+          break;
+        }
+      }
+      if (!targetEpiId && episode === 1) targetEpiId = firstEpiId;
+      if (!targetEpiId) return null;
+
+      const epResp = await fetch(
+        `${GHURI_ORIGIN}/single-tvseries.php?epiid=${encodeURIComponent(targetEpiId)}&tvid=${encodeURIComponent(tvid)}`,
+        { headers: GHURI_FETCH_HEADERS, signal: controller.signal as any }
+      );
+      if (!epResp.ok) return null;
+      const epHtml = await epResp.text();
+
+      const sourceMatches = Array.from(epHtml.matchAll(/<source\s+[^>]*src="([^"]+)"/gi));
+      let videoPath: string | null = null;
+      for (const m of sourceMatches) {
+        const extracted = extractGhuriVideoPathFromSource(m[1]);
+        if (extracted) {
+          videoPath = extracted;
+          break;
+        }
+      }
+      if (!videoPath) return null;
+
+      return buildGhuriResolvedPayload({
+        videoPath,
+        title: `${fallbackTitle} S${season}E${episode}`,
+        category,
+        quality: "HD",
+        isHindiDub,
+        tvid,
+      });
+    } catch {
+      return null;
+    } finally {
+      clearTimeout(timer);
+    }
+  }
+
+  function scoreGhuriCandidate(
+    cand: GhuriSearchItem,
+    normQuery: string,
+    queryTokens: string[],
+    targetYear: number | null,
+    targetImdbId: string | null,
+    targetTmdbId: number | null,
+    preferHindi: boolean
+  ): number {
+    if (targetImdbId && cand.imdbid && cand.imdbid.toLowerCase() === targetImdbId.toLowerCase()) {
+      return 1000 + (cand.isHindiDub ? 40 : 0);
+    }
+    if (targetTmdbId && cand.tvid && parseInt(cand.tvid, 10) === targetTmdbId) {
+      return 1000 + (cand.isHindiDub ? 40 : 0);
+    }
+
+    const normCand = normalizeTitleForMatch(cand.title);
+    if (!normCand || !normQuery) return 0;
+
+    const stripArticle = (s: string) => s.replace(/^(the|a|an)\s+/, "");
+    const candNoArt = stripArticle(normCand);
+    const queryNoArt = stripArticle(normQuery);
+
+    let score = 0;
+    if (normCand === normQuery) score = 880;
+    else if (candNoArt && candNoArt === queryNoArt) score = 850;
+    else if (normCand.startsWith(`${normQuery} `) || normQuery.startsWith(`${normCand} `)) {
+      const minLen = Math.min(normCand.length, normQuery.length);
+      const maxLen = Math.max(normCand.length, normQuery.length);
+      if (minLen >= 4 && minLen / maxLen >= 0.6) score = 780;
+      else if (minLen >= 5 && targetYear && cand.year && Math.abs(targetYear - cand.year) <= 1) score = 720;
+    } else if (queryTokens.length >= 2) {
+      const candTokens = normCand.split(" ").filter(Boolean);
+      const candSet = new Set(candTokens);
+      const matchedCount = queryTokens.filter(t => candSet.has(t)).length;
+      const precision = matchedCount / Math.max(candTokens.length, 1);
+      const recall = matchedCount / queryTokens.length;
+      if (recall === 1 && precision >= 0.65) score = 750;
+      else if (recall === 1 && targetYear && cand.year && Math.abs(targetYear - cand.year) <= 1 && precision >= 0.4) score = 710;
+      else if (recall >= 0.85 && precision >= 0.78) score = 700;
+    }
+
+    if (score === 0) return 0;
+
+    if (targetYear && cand.year) {
+      const diff = Math.abs(targetYear - cand.year);
+      if (diff === 0) score += 80;
+      else if (diff === 1) score += 35;
+      else score -= 240;
+    }
+
+    // Prioritize Hindi Dubbed / South Hindi Dubbed / Bollywood when scores are comparable
+    if (cand.isHindiDub) {
+      score += preferHindi ? 45 : 25;
+    }
+    if (/1080p|bluray|web-dl/i.test(cand.quality)) score += 10;
+    if (/cam|hdts/i.test(cand.quality)) score -= 15;
+
+    return score;
+  }
+
+  // 1. Search Ghuri catalog (Movies + TV Series)
+  apiRouter.get("/ghuri/search", async (req: express.Request, res: express.Response) => {
+    const q = typeof req.query.q === "string" ? req.query.q.trim().slice(0, 80) : "";
+    if (q.length < 2) {
+      return res.json({ success: true, query: q, results: [] });
+    }
+    const results = await searchGhuriCatalog(q);
+    res.json({ success: true, query: q, results });
+  });
+
+  // 2. Auto-match movie or TV episode on Ghuri (prefers Hindi Dubbed / Dual Audio)
+  apiRouter.get("/ghuri/match", async (req: express.Request, res: express.Response) => {
+    try {
+      const title = typeof req.query.title === "string" ? req.query.title.trim().slice(0, 200) : "";
+      const yearRaw = typeof req.query.year === "string" ? parseInt(req.query.year, 10) : NaN;
+      const year = Number.isFinite(yearRaw) && yearRaw >= 1900 && yearRaw <= 2035 ? yearRaw : null;
+      const tmdbRaw = typeof req.query.tmdbId === "string" ? parseInt(req.query.tmdbId, 10) : NaN;
+      const tmdbId = Number.isFinite(tmdbRaw) && tmdbRaw > 0 ? tmdbRaw : null;
+      const imdbRaw = typeof req.query.imdbId === "string" ? req.query.imdbId.trim() : "";
+      const imdbId = /^tt\d{5,12}$/i.test(imdbRaw) ? imdbRaw : null;
+      const isTv = req.query.isTv === "true" || req.query.isTv === "1";
+      const isIndian = req.query.isIndian === "true" || req.query.isIndian === "1";
+      const seasonRaw = typeof req.query.season === "string" ? parseInt(req.query.season, 10) : 1;
+      const episodeRaw = typeof req.query.episode === "string" ? parseInt(req.query.episode, 10) : 1;
+      const season = Number.isFinite(seasonRaw) && seasonRaw >= 1 && seasonRaw <= 100 ? seasonRaw : 1;
+      const episode = Number.isFinite(episodeRaw) && episodeRaw >= 1 && episodeRaw <= 500 ? episodeRaw : 1;
+
+      if (!title && !imdbId && !tmdbId) {
+        return res.status(400).json({ success: false, found: false, error: "Title, IMDb ID, or TMDb ID required." });
+      }
+
+      const normQuery = normalizeTitleForMatch(title);
+      const queryTokens = normQuery.split(" ").filter(Boolean);
+      const cacheKey = `ghuri_match:${isTv ? "tv" : "mv"}:${tmdbId || 0}:${imdbId || ""}:${normQuery}:${year || 0}:s${season}e${episode}`;
+      const cached = getApiCache<any>(cacheKey);
+      if (cached) {
+        return res.json({ ...cached, cached: true });
+      }
+
+      // Fast path for TV series: Ghuri uses TMDb ID directly as tvid
+      if (isTv && tmdbId) {
+        const directTv = await resolveGhuriTvEpisode(String(tmdbId), season, episode, title || `Series ${tmdbId}`, "TV Series", isIndian);
+        if (directTv) {
+          setApiCache(cacheKey, directTv, 900);
+          return res.json(directTv);
+        }
+      }
+
+      // Search Ghuri via rpc.php (also try shorter prefix before colon/hyphen if full title returns 0 results)
+      let candidates = title ? await searchGhuriCatalog(title) : [];
+      if (candidates.length === 0 && title) {
+        const shortTitle = title.split(/[:–—-]/)[0].trim();
+        if (shortTitle.length >= 3 && shortTitle.toLowerCase() !== title.toLowerCase()) {
+          candidates = await searchGhuriCatalog(shortTitle);
+        }
+      }
+
+      // Prefer matching media type first, then cross-type fallback
+      const scored = candidates
+        .map(cand => ({
+          cand,
+          score:
+            scoreGhuriCandidate(cand, normQuery, queryTokens, year, imdbId, tmdbId, true) +
+            ((isTv && cand.type === "tv") || (!isTv && cand.type === "movie") ? 40 : -80),
+        }))
+        .filter(entry => entry.score >= 680)
+        .sort((a, b) => b.score - a.score);
+
+      for (const entry of scored.slice(0, 3)) {
+        const { cand } = entry;
+        let resolved = null;
+        if (cand.type === "movie" && cand.imdbid) {
+          resolved = await resolveGhuriMoviePage(cand.imdbid, cand.category, cand.title, cand.quality, cand.isHindiDub);
+        } else if (cand.type === "tv" && cand.tvid) {
+          resolved = await resolveGhuriTvEpisode(cand.tvid, season, episode, cand.title, cand.category, cand.isHindiDub);
+        }
+        if (resolved) {
+          setApiCache(cacheKey, resolved, 900);
+          return res.json(resolved);
+        }
+      }
+
+      const missPayload = { success: true, found: false, canTranscodeMkv: HAS_FFMPEG };
+      setApiCache(cacheKey, missPayload, 300);
+      res.json(missPayload);
+    } catch (err: any) {
+      console.error("[Ghuri Match] Error:", err.message);
+      res.status(502).json({ success: false, found: false, error: "Could not reach Ghuri server right now." });
+    }
+  });
+
+  // 3. Resolve a manually selected Ghuri search item (from Server Picker inline search)
+  apiRouter.get("/ghuri/resolve", async (req: express.Request, res: express.Response) => {
+    try {
+      const type = req.query.type === "tv" ? "tv" : "movie";
+      const title = typeof req.query.title === "string" ? req.query.title.trim().slice(0, 200) : "Ghuri Video";
+      const category = typeof req.query.cat === "string" ? req.query.cat.trim().slice(0, 40) : "Hollywood";
+      const quality = typeof req.query.quality === "string" ? req.query.quality.trim().slice(0, 30) : "HD 1080p";
+      const isHindiDub = /hindi|bollywood|south hindi|dubbed/i.test(`${category} ${title}`);
+
+      if (type === "movie") {
+        const imdbid = typeof req.query.imdbid === "string" ? req.query.imdbid.trim() : "";
+        if (!/^tt\d{5,12}$/i.test(imdbid)) {
+          return res.status(400).json({ success: false, found: false, error: "Invalid IMDb ID." });
+        }
+        const resolved = await resolveGhuriMoviePage(imdbid, category, title, quality, isHindiDub);
+        if (!resolved) {
+          return res.status(404).json({ success: false, found: false, error: "Playable video file not found on this Ghuri page." });
+        }
+        return res.json(resolved);
+      } else {
+        const tvid = typeof req.query.tvid === "string" ? req.query.tvid.trim() : "";
+        if (!/^\d{1,12}$/.test(tvid)) {
+          return res.status(400).json({ success: false, found: false, error: "Invalid TV ID." });
+        }
+        const season = Math.max(1, Math.min(100, parseInt(String(req.query.season || "1"), 10) || 1));
+        const episode = Math.max(1, Math.min(500, parseInt(String(req.query.episode || "1"), 10) || 1));
+        const resolved = await resolveGhuriTvEpisode(tvid, season, episode, title, category, isHindiDub);
+        if (!resolved) {
+          return res.status(404).json({ success: false, found: false, error: `Episode S${season}:E${episode} not found on Ghuri.` });
+        }
+        return res.json(resolved);
+      }
+    } catch (err: any) {
+      console.error("[Ghuri Resolve] Error:", err.message);
+      res.status(502).json({ success: false, found: false, error: "Failed to resolve Ghuri stream." });
+    }
+  });
+
+  // 4. HTTPS Stream Proxy & Live Audio-Track / MKV Remuxer for Ghuri (avoids Mixed-Content blocks + enables Range seeking)
+  apiRouter.get("/ghuri/stream", (req: express.Request, res: express.Response) => {
+    const rawPath = typeof req.query.path === "string" ? req.query.path : "";
+    const normalized = sanitizeGhuriVideoPath(rawPath);
+    if (!normalized) {
+      return res.status(400).send("Invalid or restricted Ghuri video path.");
+    }
+
+    const targetUrl = new URL(normalized, GHURI_ORIGIN);
+    if (targetUrl.origin !== GHURI_ORIGIN || !targetUrl.pathname.startsWith(GHURI_ALLOWED_PREFIX)) {
+      return res.status(400).send("Disallowed stream origin.");
+    }
+
+    const extMatch = normalized.match(/\.([a-zA-Z0-9]{2,5})$/);
+    const ext = extMatch ? extMatch[1].toLowerCase() : "mp4";
+    const wantTranscode = req.query.transcode === "1" || req.query.transcode === "true";
+    const wantDownload = req.query.download === "1";
+
+    // Mode A: FFmpeg Live Remux (Dolby/DTS/HEVC Chrome fix OR explicit audio-track switching e.g. Hindi <-> English)
+    if (wantTranscode && !wantDownload) {
+      if (!HAS_FFMPEG) {
+        return res.status(501).send("Live transcode is unavailable on this host.");
+      }
+      if (activeMkvRemuxCount >= MAX_CONCURRENT_REMUX) {
+        return res.status(503).send("Server transcode capacity reached. Try Direct mode or switch server.");
+      }
+
+      const startRaw = typeof req.query.start === "string" ? parseFloat(req.query.start) : 0;
+      const startSec = Number.isFinite(startRaw) && startRaw > 0 && startRaw < 36000 ? Math.floor(startRaw) : 0;
+      const trackRaw = typeof req.query.audioTrack === "string" ? parseInt(req.query.audioTrack, 10) : 0;
+      const audioTrack = Number.isFinite(trackRaw) && trackRaw >= 0 && trackRaw <= 12 ? trackRaw : 0;
+      const forceVideoTranscode =
+        req.query.transcodeVideo === "true" || /\b(hevc|x265|h\.?265)\b/i.test(decodeURIComponent(normalized));
+
+      const args: string[] = [
+        "-hide_banner",
+        "-loglevel", "error",
+        "-reconnect", "1",
+        "-reconnect_streamed", "1",
+        "-reconnect_delay_max", "5",
+      ];
+      if (startSec > 0) {
+        args.push("-ss", String(startSec));
+      }
+      args.push(
+        "-i", targetUrl.toString(),
+        "-map", "0:v:0",
+        "-map", `0:a:${audioTrack}?`,
+        ...(forceVideoTranscode
+          ? ["-c:v", "libx264", "-preset", "ultrafast", "-crf", "23", "-pix_fmt", "yuv420p"]
+          : ["-c:v", "copy"]),
+        "-c:a", "aac",
+        "-ac", "2",
+        "-b:a", "192k",
+        "-f", "mp4",
+        "-movflags", "frag_keyframe+empty_moov+default_base_moof",
+        "pipe:1"
+      );
+
+      activeMkvRemuxCount++;
+      const ff = spawn("ffmpeg", args, { shell: false, stdio: ["ignore", "pipe", "pipe"] });
+      let finished = false;
+      const cleanup = () => {
+        if (finished) return;
+        finished = true;
+        activeMkvRemuxCount = Math.max(0, activeMkvRemuxCount - 1);
+        try {
+          if (!ff.killed) ff.kill("SIGKILL");
+        } catch {}
+      };
+
+      res.setHeader("Content-Type", "video/mp4");
+      res.setHeader("X-Content-Type-Options", "nosniff");
+      res.setHeader("Cache-Control", "no-store, no-transform");
+
+      ff.stdout.pipe(res);
+
+      ff.stderr.on("data", (chunk: Buffer) => {
+        const msg = chunk.toString("utf8").trim();
+        if (msg) console.warn("[Ghuri Remux]", msg.slice(0, 200));
+      });
+
+      ff.on("error", () => {
+        cleanup();
+        if (!res.headersSent) res.status(502).send("Ghuri remux failed.");
+        else res.end();
+      });
+
+      ff.on("close", () => {
+        cleanup();
+        if (!res.writableEnded) res.end();
+      });
+
+      req.on("close", cleanup);
+      res.on("close", cleanup);
+      return;
+    }
+
+    // Mode B: Zero-overhead HTTP Range Reverse-Proxy (instant seeking, exact duration, zero Mixed Content)
+    const upstreamHeaders: Record<string, string> = {
+      "User-Agent": GHURI_FETCH_HEADERS["User-Agent"],
+      "Referer": `${GHURI_ORIGIN}/`,
+    };
+    const rangeHeader = req.headers.range;
+    if (typeof rangeHeader === "string" && /^bytes=\d*-\d*(,\s*\d*-\d*)*$/.test(rangeHeader.trim())) {
+      upstreamHeaders["Range"] = rangeHeader.trim();
+    }
+
+    const upstreamReq = http.get(
+      {
+        hostname: "103.96.104.6",
+        port: 80,
+        path: targetUrl.pathname,
+        headers: upstreamHeaders,
+      },
+      (upstreamRes) => {
+        const status = upstreamRes.statusCode || 502;
+        if (status >= 400) {
+          upstreamRes.resume();
+          if (!res.headersSent) res.status(status).send("Upstream Ghuri video unavailable.");
+          return;
+        }
+
+        // Serve MKV with video/webm MIME so Chrome plays H.264+AAC Matroska natively with full Range seeking
+        const mimeType =
+          ext === "mp4" || ext === "m4v"
+            ? "video/mp4"
+            : ext === "mkv" || ext === "webm"
+              ? "video/webm"
+              : (upstreamRes.headers["content-type"] || "application/octet-stream");
+
+        res.status(status);
+        res.setHeader("Content-Type", mimeType);
+        res.setHeader("Accept-Ranges", upstreamRes.headers["accept-ranges"] || "bytes");
+        res.setHeader("X-Content-Type-Options", "nosniff");
+        res.setHeader("Cache-Control", "no-transform");
+        if (upstreamRes.headers["content-length"]) {
+          res.setHeader("Content-Length", upstreamRes.headers["content-length"]);
+        }
+        if (upstreamRes.headers["content-range"]) {
+          res.setHeader("Content-Range", upstreamRes.headers["content-range"]);
+        }
+        if (wantDownload) {
+          const safeFileName = decodeURIComponent(normalized.split("/").pop() || "movie.mp4").replace(/["\r\n\\/]/g, "_");
+          res.setHeader("Content-Disposition", `attachment; filename="${safeFileName}"`);
+        }
+
+        upstreamRes.pipe(res);
+        req.on("close", () => {
+          try { upstreamRes.destroy(); } catch {}
+        });
+      }
+    );
+
+    upstreamReq.setTimeout(15000, () => {
+      upstreamReq.destroy();
+      if (!res.headersSent) res.status(504).send("Ghuri stream timed out.");
+    });
+
+    upstreamReq.on("error", () => {
+      if (!res.headersSent) res.status(502).send("Could not connect to Ghuri server.");
+    });
+  });
+
   // Mount API Router
   app.use("/api", apiRouter);
 

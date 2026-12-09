@@ -565,6 +565,11 @@ export interface StreamServer {
   isTv?: boolean;
   isAnime?: boolean;
   isDirectDirectory?: boolean;
+  isGhuriDirect?: boolean;
+  ghuriVideoPath?: string;
+  ghuriCategory?: string;
+  ghuriDownloadUrl?: string;
+  ghuriAudioTracks?: { index: number; codec: string; channels: number; language: string; label: string }[];
   subtitleUrl?: string;
   rawDirectUrl?: string;
   directoryHref?: string;
