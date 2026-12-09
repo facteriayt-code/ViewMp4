@@ -2,10 +2,11 @@ import React, { useState, useEffect, useMemo, useRef } from 'react';
 import { 
   X, Play, Share2, Check, ArrowLeft, Star, Bookmark, Volume2, VolumeX,
   AlertTriangle, ExternalLink, Sparkles, Film, Clock, Tv, ChevronLeft, ChevronRight,
-  Heart, ThumbsUp, Download
+  Heart, ThumbsUp, Download, HardDrive
 } from 'lucide-react';
 import { Movie, User } from '../types.ts';
-import { isTvOrSeries, getStreamRipUrl } from '../services/streamService.ts';
+import { isTvOrSeries, getStreamRipUrl, getMovieTmdbId, isIndianContent } from '../services/streamService.ts';
+import { matchMovieInDirectory, DirectoryMatchResponse, isVerifiedFsPlusUrl } from '../services/movieDirectoryService.ts';
 import { fetchTmdbFullMovieDetails, TmdbFullMovieDetails, fetchSeasonEpisodes, TvEpisode, getUniqueEpisodeThumbnail } from '../services/watchmodeService.ts';
 import { ReportIssueModal } from './ReportIssueModal.tsx';
 import { isMovieSaved, isMovieLiked, toggleSaveMovie, toggleLikeMovie } from '../services/userLibraryService.ts';
@@ -40,6 +41,7 @@ export const MovieDetails: React.FC<MovieDetailsProps> = ({
   const isTv = isTvOrSeries(movie) || !!movie.isTv;
   const [selectedSeason, setSelectedSeason] = useState<number>(movie.initialSeason || 1);
   const [selectedEpisode, setSelectedEpisode] = useState<number>(movie.initialEpisode || 1);
+  const [directMatch, setDirectMatch] = useState<DirectoryMatchResponse | null>(null);
 
   const castScrollRef = useRef<HTMLDivElement>(null);
   const recsScrollRef = useRef<HTMLDivElement>(null);
@@ -109,6 +111,30 @@ export const MovieDetails: React.FC<MovieDetailsProps> = ({
       isMounted = false;
     };
   }, [movie.id]);
+
+  // Pre-warm fs.plus.net.bd match so clicking Watch Now launches Plus Direct HD instantaneously
+  useEffect(() => {
+    let cancelled = false;
+    setDirectMatch(null);
+    matchMovieInDirectory({
+      title: movie.title,
+      year: movie.year,
+      tmdbId: getMovieTmdbId(movie),
+      isTv,
+      isIndian: isIndianContent(movie),
+      season: selectedSeason,
+      episode: selectedEpisode,
+    })
+      .then((res) => {
+        if (!cancelled && res?.found && isVerifiedFsPlusUrl(res.video?.directUrl)) {
+          setDirectMatch(res);
+        }
+      })
+      .catch(() => {});
+    return () => {
+      cancelled = true;
+    };
+  }, [movie.id, movie.title, movie.year, isTv, selectedSeason, selectedEpisode]);
 
   // Recommendations: TMDb recommendations first, followed by catalog items
   const recommendations = useMemo(() => {
@@ -366,6 +392,13 @@ export const MovieDetails: React.FC<MovieDetailsProps> = ({
               <span className="px-2 py-0.5 rounded text-[10px] font-black uppercase tracking-wider bg-cyan-500/20 text-cyan-300 border border-cyan-500/30 backdrop-blur-md hidden sm:inline">
                 Dolby Vision
               </span>
+
+              {directMatch?.found && (
+                <span className="px-2 py-0.5 rounded text-[10px] font-black uppercase tracking-wider bg-emerald-500/25 text-emerald-300 border border-emerald-400/50 backdrop-blur-md inline-flex items-center space-x-1">
+                  <HardDrive className="w-3 h-3" />
+                  <span>Plus Direct HD • Zero Ads</span>
+                </span>
+              )}
             </div>
 
             {/* Synopsis Paragraph */}
@@ -390,15 +423,15 @@ export const MovieDetails: React.FC<MovieDetailsProps> = ({
                 type="button"
                 onClick={() => handlePlayAction()}
                 className="w-12 h-12 md:w-14 md:h-14 shrink-0 rounded-full bg-[#f9f9f9] text-black flex items-center justify-center hover:bg-white transition-all duration-300 active:scale-95 hover:shadow-[0_0_20px_rgba(255,255,255,0.5)] focus:outline-none"
-                title="Start streaming immediately"
+                title={directMatch?.found ? 'Start ad-free Plus Direct HD stream' : 'Start streaming immediately'}
               >
                 <Play className="translate-x-[2px] w-5 h-5 md:w-6 md:h-6 fill-black" />
               </button>
 
               <div className="flex flex-col mr-2">
                 <span className="text-white font-bold text-[17px] leading-tight">Watch Now</span>
-                <span className="text-white/50 text-[13px] font-medium tracking-wide uppercase">
-                  {isTv ? 'TV Series' : 'Movie'}
+                <span className={`text-[13px] font-medium tracking-wide uppercase ${directMatch?.found ? 'text-emerald-400 font-bold' : 'text-white/50'}`}>
+                  {directMatch?.found ? 'Plus Direct HD Ready' : isTv ? 'TV Series' : 'Movie'}
                 </span>
               </div>
 
@@ -438,13 +471,22 @@ export const MovieDetails: React.FC<MovieDetailsProps> = ({
                 {copied ? <Check className="w-4 h-4 md:w-5 md:h-5" /> : <Share2 className="w-4 h-4 md:w-5 md:h-5" />}
               </button>
 
-              {/* StreamRip Direct Link & Download */}
+              {/* Direct File Download (Plus.net.bd) or StreamRip Download */}
               <a
-                href={getStreamRipUrl(movie, selectedSeason, selectedEpisode)}
+                href={
+                  directMatch?.found && directMatch.video?.directUrl && isVerifiedFsPlusUrl(directMatch.video.directUrl)
+                    ? directMatch.video.directUrl
+                    : getStreamRipUrl(movie, selectedSeason, selectedEpisode)
+                }
                 target="_blank"
                 rel="noopener noreferrer"
+                download={directMatch?.found ? true : undefined}
                 className="w-11 h-11 md:w-12 md:h-12 rounded-full flex items-center justify-center border transition-all duration-300 active:scale-95 bg-white/10 hover:bg-amber-500/20 hover:border-amber-500/40 border-white/20 text-white hover:text-amber-300 backdrop-blur-md"
-                title={`Download / Open in StreamRip (${movie.title})`}
+                title={
+                  directMatch?.found
+                    ? `Direct HD Download (${directMatch.video?.sizeFormatted || movie.title})`
+                    : `Download / Open in StreamRip (${movie.title})`
+                }
               >
                 <Download className="w-4 h-4 md:w-5 md:h-5 text-amber-400" />
               </a>

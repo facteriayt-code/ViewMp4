@@ -2532,8 +2532,14 @@ Recommend exactly ONE great movie they would love. Provide response in format:
     if (!normCandidate || !normQuery) return 0;
 
     let score = 0;
+    const stripArticle = (s: string) => s.replace(/^(the|a|an)\s+/, "");
+    const candNoArt = stripArticle(normCandidate);
+    const queryNoArt = stripArticle(normQuery);
+
     if (normCandidate === normQuery) {
       score = 880;
+    } else if (candNoArt && candNoArt === queryNoArt) {
+      score = 850;
     } else if (
       normCandidate.startsWith(`${normQuery} `) ||
       normQuery.startsWith(`${normCandidate} `)
@@ -2541,7 +2547,14 @@ Recommend exactly ONE great movie they would love. Provide response in format:
       const minLen = Math.min(normCandidate.length, normQuery.length);
       const maxLen = Math.max(normCandidate.length, normQuery.length);
       if (minLen >= 4 && minLen / maxLen >= 0.6) {
-        score = 760;
+        score = 780;
+      } else if (
+        minLen >= 5 &&
+        targetYear &&
+        item.year &&
+        Math.abs(targetYear - item.year) <= 1
+      ) {
+        score = 720;
       }
     } else if (queryTokens.length >= 2) {
       const candTokens = normCandidate.split(" ").filter(Boolean);
@@ -2549,9 +2562,17 @@ Recommend exactly ONE great movie they would love. Provide response in format:
       const matchedCount = queryTokens.filter(t => candSet.has(t)).length;
       const precision = matchedCount / Math.max(candTokens.length, 1);
       const recall = matchedCount / queryTokens.length;
-      if (recall === 1 && precision >= 0.72) {
-        score = 740;
-      } else if (recall >= 0.85 && precision >= 0.8) {
+      if (recall === 1 && precision >= 0.65) {
+        score = 750;
+      } else if (
+        recall === 1 &&
+        targetYear &&
+        item.year &&
+        Math.abs(targetYear - item.year) <= 1 &&
+        precision >= 0.4
+      ) {
+        score = 710;
+      } else if (recall >= 0.85 && precision >= 0.78) {
         score = 700;
       }
     }
@@ -2669,8 +2690,9 @@ Recommend exactly ONE great movie they would love. Provide response in format:
 
       let bestFolder: ReturnType<typeof parseDirectoryEntry> | null = null;
       let bestScore = 0;
+      let matchedAsTv = isTv;
 
-      if (isTv) {
+      const searchTvRoots = async () => {
         const tvRoots = isIndian
           ? [
               "/TV-Series/Indian-Web-Shows/",
@@ -2694,10 +2716,13 @@ Recommend exactly ONE great movie they would love. Provide response in format:
             if (s > bestScore) {
               bestScore = s;
               bestFolder = item;
+              matchedAsTv = true;
             }
           }
         }
-      } else {
+      };
+
+      const searchMovieRoots = async () => {
         const movieCategories = isIndian
           ? [
               "/Movies/Hindi/",
@@ -2717,7 +2742,6 @@ Recommend exactly ONE great movie they would love. Provide response in format:
             ];
         const yearBuckets = getMovieYearBuckets(year);
 
-        // Search primary year bucket first across all 6 categories in parallel (very fast)
         for (const bucket of yearBuckets) {
           const targetDirs = movieCategories.map(cat => `${cat}${bucket}`);
           const settled = await Promise.allSettled(targetDirs.map(dir => fetchFsPlusItemsCached(dir)));
@@ -2729,10 +2753,23 @@ Recommend exactly ONE great movie they would love. Provide response in format:
               if (s > bestScore) {
                 bestScore = s;
                 bestFolder = item;
+                matchedAsTv = false;
               }
             }
           }
           if (bestScore >= 850) break;
+        }
+      };
+
+      if (isTv) {
+        await searchTvRoots();
+        if (bestScore < 700) {
+          await searchMovieRoots();
+        }
+      } else {
+        await searchMovieRoots();
+        if (bestScore < 700) {
+          await searchTvRoots();
         }
       }
 
@@ -2749,7 +2786,7 @@ Recommend exactly ONE great movie they would love. Provide response in format:
 
       if (bestFolder.type === "video") {
         chosenVideo = bestFolder;
-      } else if (isTv) {
+      } else if (matchedAsTv) {
         const showContents = await fetchFsPlusItemsCached(bestFolder.href);
         const seasonRx = new RegExp(`(?:season|s)[\\s._-]*0*${season}\\b`, "i");
         const seasonFolder = showContents.find(i => i.type === "folder" && seasonRx.test(i.name));
@@ -2764,6 +2801,10 @@ Recommend exactly ONE great movie they would love. Provide response in format:
         if (matchedEps.length > 0) {
           chosenVideo = matchedEps[0];
           alternates = matchedEps.slice(1, 4);
+        } else if (episode === 1 && folderVideos.length > 0) {
+          const rankedFallback = rankPlayableVideos(folderVideos);
+          chosenVideo = rankedFallback[0];
+          alternates = rankedFallback.slice(1, 4);
         }
 
         if (chosenVideo && folderSubs.length > 0) {

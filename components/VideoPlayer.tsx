@@ -3,7 +3,7 @@ import {
   ArrowLeft, ShieldCheck, Film, Sparkles, Tv, Play, ChevronLeft, ChevronRight, Layers,
   AlertTriangle, RefreshCw, X, Check, MessageSquare, Maximize2, Minimize2, ChevronDown,
   Globe, Radio, CheckCircle2, Info, ExternalLink, Headphones, Settings, Volume2, Download,
-  Copy, HardDrive, VolumeX, Wrench, Smartphone
+  Copy, HardDrive, VolumeX, Wrench, Smartphone, Search, Loader2, FolderOpen
 } from 'lucide-react';
 import { Movie } from '../types.ts';
 import { incrementMovieView } from '../services/storageService.ts';
@@ -20,6 +20,10 @@ import {
 } from '../services/streamService.ts';
 import {
   matchMovieInDirectory,
+  searchMovieDirectory,
+  resolveDirectoryFolder,
+  getSubtitleProxyUrl,
+  DirectoryItem,
   DirectoryMatchResponse,
   getVlcPlayerUrl,
   getAndroidIntentPlayerUrl,
@@ -60,15 +64,9 @@ const VideoPlayer: React.FC<VideoPlayerProps> = ({
   const detectedIsSeries = isTvOrSeries(movie) || !!movie.isTv || !!movie.initialSeason;
   const [forceSeriesMode, setForceSeriesMode] = useState<boolean>(detectedIsSeries);
 
-  const [servers, setServers] = useState<StreamServer[]>(() => 
-    getMovieStreamServers(movie, movie.initialSeason || 1, movie.initialEpisode || 1)
-  );
-  
-  // Default to top priority server in list (Filmu Hindi 4K or AutoEmbed VIP)
-  const [activeServerId, setActiveServerId] = useState<string>(() => {
-    const list = getMovieStreamServers(movie, movie.initialSeason || 1, movie.initialEpisode || 1);
-    return list[0]?.id || 'filmu-primary';
-  });
+  // Default to Plus Direct HD (#1 Priority Ad-Free Server)
+  const [activeServerId, setActiveServerId] = useState<string>('fsplus-direct');
+  const [fixRefreshNonce, setFixRefreshNonce] = useState<number>(0);
 
   const lastMovieIdRef = useRef<string>(movie.id);
   
@@ -96,13 +94,25 @@ const VideoPlayer: React.FC<VideoPlayerProps> = ({
 
   // Auto-matched Plus.net.bd Direct Server & Chrome MKV Playback State
   const [directoryMatch, setDirectoryMatch] = useState<DirectoryMatchResponse | null>(null);
+  const [directoryMatchStatus, setDirectoryMatchStatus] = useState<'checking' | 'matched' | 'not-found'>(
+    movie.directorySource === 'fs.plus.net.bd' ? 'matched' : 'checking'
+  );
+  const [hostCanTranscodeMkv, setHostCanTranscodeMkv] = useState<boolean>(false);
   const [useChromeMkvFix, setUseChromeMkvFix] = useState<boolean>(false);
   const [forceVideoTranscode, setForceVideoTranscode] = useState<boolean>(false);
   const [mkvIssueReason, setMkvIssueReason] = useState<'no-audio' | 'decode-error' | null>(null);
   const [showMkvBanner, setShowMkvBanner] = useState<boolean>(true);
   const [copiedDirectLink, setCopiedDirectLink] = useState<boolean>(false);
   const audioCheckDoneRef = useRef<boolean>(false);
-  const preferredDirectServerRef = useRef<boolean>(false);
+  // Prioritize Plus Direct HD by default unless user explicitly selects another server
+  const preferredDirectServerRef = useRef<boolean>(true);
+
+  // Manual Plus.net.bd search inside Server Picker (fallback when auto-match misses an alternate spelling)
+  const [showManualDirSearch, setShowManualDirSearch] = useState<boolean>(false);
+  const [manualDirQuery, setManualDirQuery] = useState<string>(movie.title || '');
+  const [manualDirResults, setManualDirResults] = useState<DirectoryItem[]>([]);
+  const [isManualDirSearching, setIsManualDirSearching] = useState<boolean>(false);
+  const [manualDirError, setManualDirError] = useState<string | null>(null);
   
   // Default server category tab: 'all' so users immediately see all active servers
   const isIndian = useMemo(() => isIndianContent(movie), [movie]);
@@ -163,10 +173,102 @@ const VideoPlayer: React.FC<VideoPlayerProps> = ({
   const anilistId = getMovieAnilistId(movie);
   const isSeries = detectedIsSeries || forceSeriesMode;
 
+  // Declarative base servers (eliminates race conditions where object re-renders wiped fsplus-direct)
+  const baseServers = useMemo<StreamServer[]>(
+    () => getMovieStreamServers(movie, season, episode),
+    [movie.id, movie.title, movie.tmdbId, movie.videoUrl, movie.directorySource, season, episode, isSeries, fixRefreshNonce]
+  );
+
+  // Always keep Plus Direct HD at #1 (checking -> matched direct stream -> manual search fallback)
+  const plusDirectServer = useMemo<StreamServer>(() => {
+    const existingDirect = baseServers.find((s) => s.id === 'fsplus-direct');
+    if (existingDirect) {
+      return { ...existingDirect, isDirectDirectory: true };
+    }
+
+    if (directoryMatch?.found && directoryMatch.video?.directUrl) {
+      const autoEnableMkvFix = Boolean(
+        directoryMatch.isMkv && directoryMatch.needsAudioFix && directoryMatch.canTranscodeMkv
+      );
+      const qualityLabel =
+        directoryMatch.video.quality ||
+        (directoryMatch.video.extension ? directoryMatch.video.extension.toUpperCase() : '1080P');
+      return {
+        id: 'fsplus-direct',
+        name: 'Plus Direct HD',
+        url:
+          autoEnableMkvFix && directoryMatch.chromeStreamUrl
+            ? directoryMatch.chromeStreamUrl
+            : directoryMatch.video.directUrl,
+        type: 'video',
+        description: directoryMatch.isMkv
+          ? directoryMatch.canTranscodeMkv
+            ? `Priority Direct MKV (${directoryMatch.video.sizeFormatted || qualityLabel}) • Auto Chrome AAC Audio`
+            : `Priority Direct MKV (${directoryMatch.video.sizeFormatted || qualityLabel}) • VLC & Download Ready`
+          : `Priority Zero-Ads Direct MP4 (${directoryMatch.video.sizeFormatted || qualityLabel})`,
+        quality: qualityLabel,
+        badge: directoryMatch.isMkv
+          ? directoryMatch.canTranscodeMkv
+            ? 'Priority #1 • Chrome MKV'
+            : 'Priority #1 • Direct MKV'
+          : 'Priority #1 • Direct MP4',
+        isHindi: isIndian,
+        language: isIndian ? 'Hindi' : 'Multi',
+        isTv: isSeries,
+        isDirectDirectory: true,
+        subtitleUrl: directoryMatch.subtitleUrl || undefined,
+        rawDirectUrl: directoryMatch.video.directUrl,
+        directoryHref: directoryMatch.video.href,
+        isMkv: Boolean(directoryMatch.isMkv),
+        needsAudioFix: Boolean(directoryMatch.needsAudioFix),
+        canTranscodeMkv: Boolean(directoryMatch.canTranscodeMkv),
+      };
+    }
+
+    if (directoryMatchStatus === 'checking') {
+      return {
+        id: 'fsplus-direct',
+        name: 'Plus Direct HD',
+        url: '',
+        type: 'video',
+        description: 'Checking fs.plus.net.bd for ad-free direct HD file...',
+        quality: '1080P',
+        badge: 'Priority #1 • Checking...',
+        isHindi: isIndian,
+        language: isIndian ? 'Hindi' : 'Multi',
+        isTv: isSeries,
+        isDirectDirectory: true,
+      };
+    }
+
+    return {
+      id: 'fsplus-direct',
+      name: 'Plus Direct HD',
+      url: '',
+      type: 'video',
+      description: 'Not auto-matched — tap to search fs.plus.net.bd manually',
+      quality: 'Direct',
+      badge: 'Search Plus.net.bd',
+      isHindi: isIndian,
+      language: isIndian ? 'Hindi' : 'Multi',
+      isTv: isSeries,
+      isDirectDirectory: true,
+    };
+  }, [baseServers, directoryMatch, directoryMatchStatus, isIndian, isSeries]);
+
+  const servers = useMemo<StreamServer[]>(
+    () => [plusDirectServer, ...baseServers.filter((s) => s.id !== 'fsplus-direct')],
+    [plusDirectServer, baseServers]
+  );
+
+  const fallbackServer = useMemo<StreamServer>(
+    () => baseServers.find((s) => s.id !== 'fsplus-direct') || baseServers[0],
+    [baseServers]
+  );
+
   const handleFixApplied = (result: StreamFixResult) => {
-    // Instantly re-fetch stream servers with the new fix applied
-    const updatedList = getMovieStreamServers(movie, season, episode);
-    setServers(updatedList);
+    setFixRefreshNonce((n) => n + 1);
+    preferredDirectServerRef.current = result.preferredServerId === 'fsplus-direct';
     setActiveServerId(result.preferredServerId);
     setIframeKey(k => k + 1);
     setIsLoading(true);
@@ -174,23 +276,19 @@ const VideoPlayer: React.FC<VideoPlayerProps> = ({
     setTimeout(() => setFailoverNotice(null), 5000);
   };
 
-  // Update servers when movie, season or episode changes
+  // Update playback tracking & prioritize Plus Direct HD when movie, season or episode changes
   useEffect(() => {
-    const list = getMovieStreamServers(movie, season, episode);
-    setServers(list);
-    
-    // When switching to a different movie, prioritize the top server
     if (lastMovieIdRef.current !== movie.id) {
       lastMovieIdRef.current = movie.id;
-      setActiveServerId(list[0]?.id || 'filmu-primary');
-    } else {
-      // If same movie (e.g. season or episode changed), preserve user's server if still valid
-      setActiveServerId(prev => {
-        const exists = list.some(s => s.id === prev);
-        return exists ? prev : (list[0]?.id || 'filmu-primary');
-      });
+      preferredDirectServerRef.current = true;
+      setActiveServerId('fsplus-direct');
+      setManualDirQuery(movie.title || '');
+      setManualDirResults([]);
+      setShowManualDirSearch(false);
+    } else if (preferredDirectServerRef.current) {
+      setActiveServerId('fsplus-direct');
     }
-    
+
     setIframeKey(k => k + 1);
     setIsLoading(true);
 
@@ -198,9 +296,9 @@ const VideoPlayer: React.FC<VideoPlayerProps> = ({
       incrementMovieView(movie.id);
       saveContinueWatching(movie, 25, isSeries ? season : undefined, isSeries ? episode : undefined);
     }
-  }, [movie, season, episode, isSeries]);
+  }, [movie.id, season, episode, isSeries]);
 
-  // Auto-match current movie / TV episode against fs.plus.net.bd and add as built-in server
+  // Auto-match current movie / TV episode against fs.plus.net.bd and prioritize it as #1 server
   useEffect(() => {
     let cancelled = false;
     setDirectoryMatch(null);
@@ -211,8 +309,11 @@ const VideoPlayer: React.FC<VideoPlayerProps> = ({
     audioCheckDoneRef.current = false;
 
     if (movie.directorySource === 'fs.plus.net.bd') {
+      setDirectoryMatchStatus('matched');
       return;
     }
+
+    setDirectoryMatchStatus('checking');
 
     matchMovieInDirectory({
       title: movie.title,
@@ -225,62 +326,43 @@ const VideoPlayer: React.FC<VideoPlayerProps> = ({
     })
       .then((res) => {
         if (cancelled) return;
-        if (!res?.found || !res.video?.directUrl || !isVerifiedFsPlusUrl(res.video.directUrl)) {
+        if (typeof res?.canTranscodeMkv === 'boolean') {
+          setHostCanTranscodeMkv(res.canTranscodeMkv);
+        }
+        if (res?.found && res.video?.directUrl && isVerifiedFsPlusUrl(res.video.directUrl)) {
+          setDirectoryMatch(res);
+          setDirectoryMatchStatus('matched');
+          const autoEnableMkvFix = Boolean(res.isMkv && res.needsAudioFix && res.canTranscodeMkv);
+          setUseChromeMkvFix(autoEnableMkvFix);
+
+          if (preferredDirectServerRef.current) {
+            setActiveServerId('fsplus-direct');
+            setIframeKey((k) => k + 1);
+          }
           return;
         }
 
-        setDirectoryMatch(res);
-        const autoEnableMkvFix = Boolean(res.isMkv && res.needsAudioFix && res.canTranscodeMkv);
-        setUseChromeMkvFix(autoEnableMkvFix);
-
-        const qualityLabel =
-          res.video.quality || (res.video.extension ? res.video.extension.toUpperCase() : '1080P');
-        const directServer: StreamServer = {
-          id: 'fsplus-direct',
-          name: 'Plus Direct HD',
-          url:
-            autoEnableMkvFix && res.chromeStreamUrl
-              ? res.chromeStreamUrl
-              : res.video.directUrl,
-          type: 'video',
-          description: res.isMkv
-            ? res.canTranscodeMkv
-              ? `Direct MKV (${res.video.sizeFormatted || qualityLabel}) • Auto Chrome AAC Audio`
-              : `Direct MKV (${res.video.sizeFormatted || qualityLabel}) • VLC & Download Ready`
-            : `Zero-ads direct MP4 stream (${res.video.sizeFormatted || qualityLabel})`,
-          quality: qualityLabel,
-          badge: res.isMkv
-            ? res.canTranscodeMkv
-              ? 'Direct MKV • Chrome Audio'
-              : 'Direct MKV • Zero Ads'
-            : 'Direct MP4 • Zero Ads',
-          isHindi: isIndian,
-          language: isIndian ? 'Hindi' : 'Multi',
-          isTv: isSeries,
-          isDirectDirectory: true,
-          subtitleUrl: res.subtitleUrl || undefined,
-          rawDirectUrl: res.video.directUrl,
-          directoryHref: res.video.href,
-          isMkv: Boolean(res.isMkv),
-          needsAudioFix: Boolean(res.needsAudioFix),
-          canTranscodeMkv: Boolean(res.canTranscodeMkv),
-        };
-
-        setServers((prev) => [directServer, ...prev.filter((s) => s.id !== 'fsplus-direct')]);
-
-        if (preferredDirectServerRef.current) {
-          setActiveServerId('fsplus-direct');
-          setIframeKey((k) => k + 1);
-        }
+        // Not found on fs.plus.net.bd -> smoothly play fallback #2 server without dead air
+        setDirectoryMatchStatus('not-found');
+        setActiveServerId((curr) => {
+          if (curr === 'fsplus-direct' && fallbackServer) {
+            setFailoverNotice(`Not listed on Plus.net.bd — playing on ${fallbackServer.name}`);
+            setTimeout(() => setFailoverNotice(null), 3800);
+            return fallbackServer.id;
+          }
+          return curr;
+        });
       })
       .catch(() => {
-        // Silent background match — existing streaming servers continue unaffected
+        if (cancelled) return;
+        setDirectoryMatchStatus('not-found');
+        setActiveServerId((curr) => (curr === 'fsplus-direct' && fallbackServer ? fallbackServer.id : curr));
       });
 
     return () => {
       cancelled = true;
     };
-  }, [movie.id, movie.title, movie.year, movie.directorySource, tmdbId, isSeries, isIndian, season, episode]);
+  }, [movie.id, movie.title, movie.year, movie.directorySource, tmdbId, isSeries, isIndian, season, episode, fallbackServer]);
 
   // Track progress while watching
   useEffect(() => {
@@ -533,11 +615,109 @@ const VideoPlayer: React.FC<VideoPlayerProps> = ({
     }
   };
 
-  // Group servers into Hindi vs Global
-  const hindiServers = useMemo(() => servers.filter(s => s.isHindi), [servers]);
-  const globalServers = useMemo(() => servers.filter(s => !s.isHindi), [servers]);
+  // Manual Plus.net.bd search & selection inside Server Picker
+  const handleManualDirSearch = async (queryOverride?: string) => {
+    const q = (queryOverride ?? manualDirQuery).trim();
+    if (q.length < 2) return;
+    setIsManualDirSearching(true);
+    setManualDirError(null);
+    try {
+      const res = await searchMovieDirectory(q);
+      setManualDirResults(res.results || []);
+      if (!res.results || res.results.length === 0) {
+        setManualDirError(`No matches found on fs.plus.net.bd for "${q}". Try a shorter title.`);
+      }
+    } catch {
+      setManualDirError('Could not search fs.plus.net.bd right now.');
+    } finally {
+      setIsManualDirSearching(false);
+    }
+  };
+
+  const handlePickManualDirItem = async (item: DirectoryItem) => {
+    setIsManualDirSearching(true);
+    setManualDirError(null);
+    try {
+      let chosenVideo: DirectoryItem | null = null;
+      let chosenSub: DirectoryItem | null = null;
+
+      if (item.type === 'video' && item.directUrl) {
+        chosenVideo = item;
+      } else if (item.type === 'folder') {
+        const resolved = await resolveDirectoryFolder(item.href);
+        if (resolved.videos.length > 0) {
+          chosenVideo = resolved.videos[0];
+          chosenSub = resolved.subtitles[0] || null;
+        } else if (resolved.folders.length > 0) {
+          const seasonRx = new RegExp(`(?:season|s)[\\s._-]*0*${season}\\b`, 'i');
+          const subFolder = resolved.folders.find((f) => seasonRx.test(f.name)) || resolved.folders[0];
+          const subResolved = await resolveDirectoryFolder(subFolder.href);
+          const epRx = new RegExp(`S0*${season}[\\s._-]*E0*${episode}(?!\\d)`, 'i');
+          chosenVideo = subResolved.videos.find((v) => epRx.test(v.name)) || subResolved.videos[0] || null;
+          chosenSub = subResolved.subtitles[0] || null;
+        }
+      }
+
+      if (!chosenVideo || !chosenVideo.directUrl || !isVerifiedFsPlusUrl(chosenVideo.directUrl)) {
+        setManualDirError('No playable video file found inside that folder.');
+        return;
+      }
+
+      const isMkv = chosenVideo.extension === 'mkv';
+      const needsAudioFix =
+        isMkv && /\b(ddp|e-?ac-?3|ac3|dd5\.?1|dts|truehd|atmos|flac|hevc|x265|h\.?265)\b/i.test(chosenVideo.name);
+      const canTranscode = Boolean(hostCanTranscodeMkv || directoryMatch?.canTranscodeMkv);
+      const manualMatch: DirectoryMatchResponse = {
+        success: true,
+        found: true,
+        matchedFolder: item.displayName,
+        video: chosenVideo,
+        subtitleUrl: chosenSub ? getSubtitleProxyUrl(chosenSub.href) : null,
+        isMkv,
+        needsAudioFix,
+        canTranscodeMkv: canTranscode,
+        chromeStreamUrl: isMkv ? getChromeMkvStreamUrl(chosenVideo.href) : null,
+      };
+
+      setDirectoryMatch(manualMatch);
+      setDirectoryMatchStatus('matched');
+      setUseChromeMkvFix(Boolean(isMkv && needsAudioFix && canTranscode));
+      preferredDirectServerRef.current = true;
+      setActiveServerId('fsplus-direct');
+      setIframeKey((k) => k + 1);
+      setIsLoading(true);
+      setShowManualDirSearch(false);
+      setShowServerModal(false);
+      setFailoverNotice(`Playing from Plus Direct HD: ${chosenVideo.displayName}`);
+      setTimeout(() => setFailoverNotice(null), 3500);
+    } catch {
+      setManualDirError('Could not load files from that folder.');
+    } finally {
+      setIsManualDirSearching(false);
+    }
+  };
+
+  // Group servers into Hindi vs Global (always keep Plus Direct HD at top of every tab!)
+  const hindiServers = useMemo(
+    () => servers.filter((s) => s.isDirectDirectory || s.isHindi),
+    [servers]
+  );
+  const globalServers = useMemo(
+    () => servers.filter((s) => s.isDirectDirectory || !s.isHindi),
+    [servers]
+  );
 
   const handleSelectServer = (serverId: string) => {
+    // If user clicks Plus Direct HD when auto-match didn't find a file, open manual search right inside the modal
+    if (serverId === 'fsplus-direct' && directoryMatchStatus === 'not-found' && !plusDirectServer.url) {
+      setShowServerModal(true);
+      setShowManualDirSearch(true);
+      if (manualDirResults.length === 0 && movie.title) {
+        handleManualDirSearch(movie.title);
+      }
+      return;
+    }
+
     preferredDirectServerRef.current = serverId === 'fsplus-direct';
     if (serverId !== activeServerId) {
       setActiveServerId(serverId);
@@ -555,10 +735,11 @@ const VideoPlayer: React.FC<VideoPlayerProps> = ({
   };
 
   const handleNextServer = () => {
-    if (servers.length <= 1) return;
-    const nextIdx = (activeServerIndex + 1) % servers.length;
-    const target = servers[nextIdx];
-    handleSelectServer(target.id);
+    const playable = servers.filter((s) => s.id !== 'fsplus-direct' || Boolean(s.url));
+    if (playable.length <= 1) return;
+    const curIdx = playable.findIndex((s) => s.id === activeServer.id);
+    const nextIdx = (curIdx + 1) % playable.length;
+    handleSelectServer(playable[nextIdx].id);
   };
 
   const toggleFullscreen = () => {
@@ -898,6 +1079,85 @@ const VideoPlayer: React.FC<VideoPlayerProps> = ({
 
             {/* Server Cards List */}
             <div className="p-4 sm:p-5 overflow-y-auto flex-1 space-y-2.5">
+              {/* Inline Manual Plus.net.bd Search Panel (opens when user clicks Plus Direct HD on unmatched title) */}
+              {showManualDirSearch && (
+                <div className="p-3.5 rounded-2xl bg-emerald-950/35 border border-emerald-500/40 space-y-3 mb-2">
+                  <div className="flex items-center justify-between gap-2">
+                    <div className="flex items-center space-x-2">
+                      <HardDrive className="w-4 h-4 text-emerald-400 shrink-0" />
+                      <span className="text-xs font-black text-emerald-300 uppercase tracking-wide">
+                        Search Plus.net.bd Direct Library
+                      </span>
+                    </div>
+                    <button
+                      type="button"
+                      onClick={() => setShowManualDirSearch(false)}
+                      className="text-gray-400 hover:text-white p-1 rounded-lg hover:bg-white/10 transition"
+                    >
+                      <X className="w-3.5 h-3.5" />
+                    </button>
+                  </div>
+
+                  <form
+                    onSubmit={(e) => {
+                      e.preventDefault();
+                      handleManualDirSearch();
+                    }}
+                    className="flex items-center gap-2"
+                  >
+                    <input
+                      type="text"
+                      value={manualDirQuery}
+                      onChange={(e) => setManualDirQuery(e.target.value)}
+                      placeholder="Type movie or series name (e.g. Stree, Interstellar)..."
+                      className="flex-1 bg-zinc-900 border border-white/15 rounded-xl px-3 py-2 text-xs text-white placeholder-gray-500 focus:outline-none focus:border-emerald-500"
+                    />
+                    <button
+                      type="submit"
+                      disabled={isManualDirSearching}
+                      className="px-3.5 py-2 rounded-xl bg-emerald-600 hover:bg-emerald-500 text-white font-bold text-xs transition flex items-center space-x-1.5 disabled:opacity-50 shrink-0"
+                    >
+                      {isManualDirSearching ? (
+                        <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                      ) : (
+                        <Search className="w-3.5 h-3.5" />
+                      )}
+                      <span>Search</span>
+                    </button>
+                  </form>
+
+                  {manualDirError && (
+                    <p className="text-[11px] text-amber-300 font-medium">{manualDirError}</p>
+                  )}
+
+                  {manualDirResults.length > 0 && (
+                    <div className="max-h-44 overflow-y-auto space-y-1.5 pr-1">
+                      {manualDirResults.slice(0, 15).map((item) => (
+                        <button
+                          key={item.href}
+                          type="button"
+                          onClick={() => handlePickManualDirItem(item)}
+                          disabled={isManualDirSearching}
+                          className="w-full text-left px-3 py-2 rounded-xl bg-zinc-900/90 hover:bg-emerald-500/20 border border-white/10 hover:border-emerald-500/40 transition flex items-center justify-between gap-2"
+                        >
+                          <div className="flex items-center space-x-2 min-w-0">
+                            {item.type === 'folder' ? (
+                              <FolderOpen className="w-3.5 h-3.5 text-emerald-400 shrink-0" />
+                            ) : (
+                              <Play className="w-3.5 h-3.5 text-emerald-400 shrink-0" />
+                            )}
+                            <span className="text-xs font-bold text-gray-100 truncate">{item.displayName}</span>
+                          </div>
+                          <span className="text-[10px] text-gray-400 shrink-0">
+                            {item.category || item.sizeFormatted || 'Play'}
+                          </span>
+                        </button>
+                      ))}
+                    </div>
+                  )}
+                </div>
+              )}
+
               {(serverCategoryTab === 'hindi' ? hindiServers : serverCategoryTab === 'global' ? globalServers : servers).map((s, idx) => {
                 const isCurrent = s.id === activeServer.id;
                 return (
@@ -1227,8 +1487,54 @@ const VideoPlayer: React.FC<VideoPlayerProps> = ({
           </div>
         )}
 
-        {/* Video Player Render - Direct MP4 / Chrome MKV Fix / HLS / Standard Iframe */}
-        {activeServer.type === 'video' ? (
+        {/* Video Player Render - Priority Direct Checking State / Direct MP4 / Chrome MKV Fix / HLS / Standard Iframe */}
+        {activeServer.id === 'fsplus-direct' && !resolvedVideoUrl ? (
+          <div className="flex flex-col items-center justify-center text-center px-6 py-10 space-y-4 max-w-md z-20">
+            <div className="w-14 h-14 rounded-2xl bg-emerald-500/15 border border-emerald-500/40 flex items-center justify-center shadow-lg">
+              {directoryMatchStatus === 'checking' ? (
+                <Loader2 className="w-7 h-7 text-emerald-400 animate-spin" />
+              ) : (
+                <HardDrive className="w-7 h-7 text-emerald-400" />
+              )}
+            </div>
+            <div className="space-y-1">
+              <h3 className="text-base sm:text-lg font-black text-white">
+                {directoryMatchStatus === 'checking'
+                  ? 'Connecting Plus Direct HD...'
+                  : 'Plus Direct HD Ready to Search'}
+              </h3>
+              <p className="text-xs sm:text-sm text-gray-400">
+                {directoryMatchStatus === 'checking'
+                  ? `Finding ad-free direct file for ${movie.title}${isSeries ? ` (S${season}:E${episode})` : ''} on fs.plus.net.bd`
+                  : 'Auto-match did not find an exact folder name. Search manually or switch to another server.'}
+              </p>
+            </div>
+            <div className="flex flex-wrap items-center justify-center gap-2 pt-1">
+              {fallbackServer && (
+                <button
+                  type="button"
+                  onClick={() => handleSelectServer(fallbackServer.id)}
+                  className="px-4 py-2 rounded-full bg-white text-black font-black text-xs hover:bg-gray-200 transition active:scale-95"
+                >
+                  Play on {fallbackServer.name}
+                </button>
+              )}
+              <button
+                type="button"
+                onClick={() => {
+                  setShowServerModal(true);
+                  setShowManualDirSearch(true);
+                  if (manualDirResults.length === 0 && movie.title) {
+                    handleManualDirSearch(movie.title);
+                  }
+                }}
+                className="px-4 py-2 rounded-full bg-emerald-500/20 hover:bg-emerald-500/35 text-emerald-300 border border-emerald-500/40 font-bold text-xs transition active:scale-95"
+              >
+                Search Plus.net.bd
+              </button>
+            </div>
+          </div>
+        ) : activeServer.type === 'video' ? (
           <>
             <video 
               ref={videoRef}
