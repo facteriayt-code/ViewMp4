@@ -1,4 +1,5 @@
 import React, { useState, useMemo, useEffect, useRef } from 'react';
+import { createPortal } from 'react-dom';
 import {
   Play,
   Plus,
@@ -586,7 +587,7 @@ export const NetflixReplica: React.FC<NetflixReplicaProps> = ({
   };
 
   return (
-    <div className="min-h-screen bg-[#000000] text-white pb-24 select-none relative overflow-x-hidden">
+    <div className="min-h-screen bg-[#000000] text-white pb-24 select-none relative overflow-x-clip">
       {/* Subtle Top Warm Ambient Wash Behind Hero Card (Matches Screenshot 2) */}
       <div
         className="pointer-events-none absolute inset-x-0 top-0 h-[560px] opacity-55"
@@ -991,83 +992,88 @@ export const NetflixReplica: React.FC<NetflixReplicaProps> = ({
         </main>
       )}
 
-      {/* Fixed Bottom Navigation Bar (Exact Match to Screenshots 2 & 3) */}
-      <nav
-        aria-label="Netflix navigation"
-        className="fixed bottom-0 inset-x-0 z-50 h-16 bg-[#0a0b10]/96 backdrop-blur-xl border-t border-white/10"
-      >
-        <div className="max-w-xl mx-auto h-full grid grid-cols-5 items-center px-1">
-          <button
-            type="button"
-            onClick={handleResetHome}
-            className={`flex flex-col items-center justify-center gap-1 h-full transition ${
-              activeTab === 'home' && selectedCategory === 'All Categories'
-                ? 'text-white'
-                : 'text-white/50 hover:text-white/85'
-            }`}
+      {/* Fixed Bottom Navigation Bar Portaled to Body (Never affected by scroll or transforms) */}
+      {typeof document !== 'undefined' &&
+        createPortal(
+          <nav
+            aria-label="Netflix navigation"
+            className="fixed bottom-0 left-0 right-0 z-[70] min-h-16 bg-[#0a0b10]/96 backdrop-blur-xl border-t border-white/10"
+            style={{ paddingBottom: 'env(safe-area-inset-bottom, 0px)' }}
           >
-            <Home
-              className={`w-5 h-5 ${
-                activeTab === 'home' && selectedCategory === 'All Categories'
-                  ? 'fill-white text-white'
-                  : ''
-              }`}
-            />
-            <span className="text-[11px] font-medium leading-none">Home</span>
-          </button>
+            <div className="max-w-xl mx-auto h-16 grid grid-cols-5 items-center px-1">
+              <button
+                type="button"
+                onClick={handleResetHome}
+                className={`flex flex-col items-center justify-center gap-1 h-full transition ${
+                  activeTab === 'home' && selectedCategory === 'All Categories'
+                    ? 'text-white'
+                    : 'text-white/50 hover:text-white/85'
+                }`}
+              >
+                <Home
+                  className={`w-5 h-5 ${
+                    activeTab === 'home' && selectedCategory === 'All Categories'
+                      ? 'fill-white text-white'
+                      : ''
+                  }`}
+                />
+                <span className="text-[11px] font-medium leading-none">Home</span>
+              </button>
 
-          <button
-            type="button"
-            onClick={() => {
-              setSelectedCategory('All Categories');
-              setActiveTab('series');
-              window.scrollTo({ top: 0, behavior: 'smooth' });
-            }}
-            className={`flex flex-col items-center justify-center gap-1 h-full transition ${
-              activeTab === 'series' ? 'text-white' : 'text-white/50 hover:text-white/85'
-            }`}
-          >
-            <Tv className="w-5 h-5" />
-            <span className="text-[11px] font-medium leading-none">Series</span>
-          </button>
+              <button
+                type="button"
+                onClick={() => {
+                  setSelectedCategory('All Categories');
+                  setActiveTab('series');
+                  window.scrollTo({ top: 0, behavior: 'smooth' });
+                }}
+                className={`flex flex-col items-center justify-center gap-1 h-full transition ${
+                  activeTab === 'series' ? 'text-white' : 'text-white/50 hover:text-white/85'
+                }`}
+              >
+                <Tv className="w-5 h-5" />
+                <span className="text-[11px] font-medium leading-none">Series</span>
+              </button>
 
-          {/* Center Prominent Curved Red N Button */}
-          <button
-            type="button"
-            onClick={handleResetHome}
-            className="flex items-center justify-center h-full active:scale-90 transition-transform"
-            aria-label="Netflix Center Home"
-          >
-            <CurvedNetflixN className="w-9 h-10" />
-          </button>
+              {/* Center Prominent Curved Red N Button */}
+              <button
+                type="button"
+                onClick={handleResetHome}
+                className="flex items-center justify-center h-full active:scale-90 transition-transform"
+                aria-label="Netflix Center Home"
+              >
+                <CurvedNetflixN className="w-9 h-10" />
+              </button>
 
-          <button
-            type="button"
-            onClick={() => {
-              setSelectedCategory('All Categories');
-              setActiveTab('movies');
-              window.scrollTo({ top: 0, behavior: 'smooth' });
-            }}
-            className={`flex flex-col items-center justify-center gap-1 h-full transition ${
-              activeTab === 'movies' ? 'text-white' : 'text-white/50 hover:text-white/85'
-            }`}
-          >
-            <Clapperboard className="w-5 h-5" />
-            <span className="text-[11px] font-medium leading-none">Movies</span>
-          </button>
+              <button
+                type="button"
+                onClick={() => {
+                  setSelectedCategory('All Categories');
+                  setActiveTab('movies');
+                  window.scrollTo({ top: 0, behavior: 'smooth' });
+                }}
+                className={`flex flex-col items-center justify-center gap-1 h-full transition ${
+                  activeTab === 'movies' ? 'text-white' : 'text-white/50 hover:text-white/85'
+                }`}
+              >
+                <Clapperboard className="w-5 h-5" />
+                <span className="text-[11px] font-medium leading-none">Movies</span>
+              </button>
 
-          <button
-            type="button"
-            onClick={() => setShowSettingsSheet(true)}
-            className={`flex flex-col items-center justify-center gap-1 h-full transition ${
-              showSettingsSheet ? 'text-white' : 'text-white/50 hover:text-white/85'
-            }`}
-          >
-            <Moon className="w-5 h-5" />
-            <span className="text-[11px] font-medium leading-none">Setting</span>
-          </button>
-        </div>
-      </nav>
+              <button
+                type="button"
+                onClick={() => setShowSettingsSheet(true)}
+                className={`flex flex-col items-center justify-center gap-1 h-full transition ${
+                  showSettingsSheet ? 'text-white' : 'text-white/50 hover:text-white/85'
+                }`}
+              >
+                <Moon className="w-5 h-5" />
+                <span className="text-[11px] font-medium leading-none">Setting</span>
+              </button>
+            </div>
+          </nav>,
+          document.body
+        )}
 
       {/* Full-Screen Netflix Categories Modal */}
       {showCategoriesModal && (

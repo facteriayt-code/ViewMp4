@@ -1,4 +1,5 @@
 import React, { useState, useMemo, useEffect, useRef } from 'react';
+import { createPortal } from 'react-dom';
 import {
   Play,
   Plus,
@@ -563,7 +564,7 @@ export const PrimeVideoReplica: React.FC<PrimeVideoReplicaProps> = ({
   };
 
   return (
-    <div className="min-h-screen bg-[#060912] text-white pb-24 select-none relative overflow-x-hidden">
+    <div className="min-h-screen bg-[#060912] text-white pb-24 select-none relative overflow-x-clip">
       {/* Sticky Prime Video Top Header Bar */}
       <header
         className={`sticky top-0 z-40 px-4 sm:px-8 md:px-12 py-3.5 flex items-center justify-between gap-3 transition-colors duration-200 ${
@@ -1367,78 +1368,83 @@ export const PrimeVideoReplica: React.FC<PrimeVideoReplicaProps> = ({
         </main>
       )}
 
-      {/* Fixed Prime Video Bottom Navigation Bar (Exact match to mockup!) */}
-      <nav
-        aria-label="Prime Video navigation"
-        className="fixed bottom-0 inset-x-0 z-50 h-16 bg-[#070b14]/94 backdrop-blur-2xl border-t border-white/10"
-      >
-        <div className="max-w-lg mx-auto h-full grid grid-cols-4 items-center px-2">
-          <button
-            type="button"
-            onClick={() => {
-              setPrimeDetailMovie(null);
-              setBottomTab('home');
-              setTopFilter('All');
-              window.scrollTo({ top: 0, behavior: 'smooth' });
-            }}
-            className={`flex flex-col items-center justify-center gap-1 h-full transition ${
-              bottomTab === 'home' && !primeDetailMovie
-                ? 'text-white'
-                : 'text-white/50 hover:text-white/85'
-            }`}
+      {/* Fixed Prime Video Bottom Navigation Bar Portaled to Body (Never affected by scroll or transforms) */}
+      {typeof document !== 'undefined' &&
+        createPortal(
+          <nav
+            aria-label="Prime Video navigation"
+            className="fixed bottom-0 left-0 right-0 z-[70] min-h-16 bg-[#070b14]/95 backdrop-blur-2xl border-t border-white/10"
+            style={{ paddingBottom: 'env(safe-area-inset-bottom, 0px)' }}
           >
-            <Home className={`w-5 h-5 ${bottomTab === 'home' ? 'fill-white text-white' : ''}`} />
-            <span className="text-[11px] font-semibold leading-none">Home</span>
-          </button>
+            <div className="max-w-lg mx-auto h-16 grid grid-cols-4 items-center px-2">
+              <button
+                type="button"
+                onClick={() => {
+                  setPrimeDetailMovie(null);
+                  setBottomTab('home');
+                  setTopFilter('All');
+                  window.scrollTo({ top: 0, behavior: 'smooth' });
+                }}
+                className={`flex flex-col items-center justify-center gap-1 h-full transition ${
+                  bottomTab === 'home' && !primeDetailMovie
+                    ? 'text-white'
+                    : 'text-white/50 hover:text-white/85'
+                }`}
+              >
+                <Home className={`w-5 h-5 ${bottomTab === 'home' ? 'fill-white text-white' : ''}`} />
+                <span className="text-[11px] font-semibold leading-none">Home</span>
+              </button>
 
-          <button
-            type="button"
-            onClick={() => {
-              setPrimeDetailMovie(null);
-              setBottomTab('store');
-              setTopFilter('Movies');
-              window.scrollTo({ top: 0, behavior: 'smooth' });
-            }}
-            className={`flex flex-col items-center justify-center gap-1 h-full transition ${
-              bottomTab === 'store' ? 'text-white' : 'text-white/50 hover:text-white/85'
-            }`}
-          >
-            <Store className="w-5 h-5" />
-            <span className="text-[11px] font-semibold leading-none">Store</span>
-          </button>
+              <button
+                type="button"
+                onClick={() => {
+                  setPrimeDetailMovie(null);
+                  setBottomTab('store');
+                  setTopFilter('Movies');
+                  window.scrollTo({ top: 0, behavior: 'smooth' });
+                }}
+                className={`flex flex-col items-center justify-center gap-1 h-full transition ${
+                  bottomTab === 'store' ? 'text-white' : 'text-white/50 hover:text-white/85'
+                }`}
+              >
+                <Store className="w-5 h-5" />
+                <span className="text-[11px] font-semibold leading-none">Store</span>
+              </button>
 
-          <button
-            type="button"
-            onClick={() => {
-              setPrimeDetailMovie(null);
-              setBottomTab('livetv');
-              setTopFilter('Series');
-              window.scrollTo({ top: 0, behavior: 'smooth' });
-            }}
-            className={`flex flex-col items-center justify-center gap-1 h-full transition ${
-              bottomTab === 'livetv' ? 'text-white' : 'text-white/50 hover:text-white/85'
-            }`}
-          >
-            <Tv className="w-5 h-5" />
-            <span className="text-[11px] font-semibold leading-none">Live TV</span>
-          </button>
+              <button
+                type="button"
+                onClick={() => {
+                  setPrimeDetailMovie(null);
+                  setBottomTab('livetv');
+                  setTopFilter('Series');
+                  window.scrollTo({ top: 0, behavior: 'smooth' });
+                }}
+                className={`flex flex-col items-center justify-center gap-1 h-full transition ${
+                  bottomTab === 'livetv' ? 'text-white' : 'text-white/50 hover:text-white/85'
+                }`}
+              >
+                <Tv className="w-5 h-5" />
+                <span className="text-[11px] font-semibold leading-none">Live TV</span>
+              </button>
 
-          <button
-            type="button"
-            onClick={() => {
-              setPrimeDetailMovie(null);
-              setBottomTab('watchlist');
-              window.scrollTo({ top: 0, behavior: 'smooth' });
-            }}
-            className={`flex flex-col items-center justify-center gap-1 h-full transition ${
-              bottomTab === 'watchlist' ? 'text-white' : 'text-white/50 hover:text-white/85'
-            }`}
-          >
-            <Download className="w-5 h-5" />
-            <span className="text-[11px] font-semibold leading-none">Downloads</span>
-          </button>
-        </div>
-      </nav>
+              <button
+                type="button"
+                onClick={() => {
+                  setPrimeDetailMovie(null);
+                  setBottomTab('watchlist');
+                  window.scrollTo({ top: 0, behavior: 'smooth' });
+                }}
+                className={`flex flex-col items-center justify-center gap-1 h-full transition ${
+                  bottomTab === 'watchlist' ? 'text-white' : 'text-white/50 hover:text-white/85'
+                }`}
+              >
+                <Download className="w-5 h-5" />
+                <span className="text-[11px] font-semibold leading-none">Downloads</span>
+              </button>
+            </div>
+          </nav>,
+          document.body
+        )}
 
       {/* Switch OTT Platform / Cast Sheet */}
       {showHubModal && (

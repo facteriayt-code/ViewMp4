@@ -35,18 +35,28 @@ export const PrimeVideoLogo: React.FC<LogoProps> = ({ className = 'h-7' }) => (
   </div>
 );
 
-export const DisneyPlusLogo: React.FC<LogoProps> = ({ className = 'h-7' }) => (
-  <div className={`flex items-center select-none ${className}`}>
-    <div className="relative flex items-center">
-      <span className="font-black italic text-white text-xl md:text-2xl tracking-tighter font-serif">
-        Disney
-      </span>
-      <span className="font-black text-[#113CCF] text-2xl md:text-3xl ml-0.5 drop-shadow-[0_0_12px_rgba(17,60,207,0.8)]">
-        +
-      </span>
-      <div className="absolute -top-1 left-0 right-2 h-0.5 bg-gradient-to-r from-transparent via-cyan-400 to-transparent opacity-80" />
-    </div>
+export const JioHotstarStarIcon: React.FC<{ className?: string }> = ({ className = 'w-5 h-5' }) => (
+  <svg viewBox="0 0 40 40" fill="none" xmlns="http://www.w3.org/2000/svg" className={className}>
+    <path
+      d="M21 2L23.2 15.2L35.5 10.5L25.8 19.6L34.5 27.2L22.6 23.2L19 38L16.8 24.8L4.5 29.5L14.2 20.4L5.5 12.8L17.4 16.8L21 2Z"
+      fill="currentColor"
+    />
+  </svg>
+);
+
+export const JioHotstarLogo: React.FC<LogoProps> = ({ className = 'h-7' }) => (
+  <div className={`flex items-center gap-1.5 select-none ${className}`}>
+    <span className="w-6 h-6 rounded-lg bg-gradient-to-br from-[#0e74ff] via-[#7c2ae8] to-[#e11d74] flex items-center justify-center text-white shadow-[0_0_14px_rgba(225,29,116,0.45)] shrink-0">
+      <JioHotstarStarIcon className="w-4 h-4" />
+    </span>
+    <span className="font-bold text-white text-base sm:text-lg tracking-tight whitespace-nowrap">
+      JioHotstar
+    </span>
   </div>
+);
+
+export const DisneyPlusLogo: React.FC<LogoProps> = ({ className = 'h-7' }) => (
+  <JioHotstarLogo className={className} />
 );
 
 export const AppleTvLogo: React.FC<LogoProps> = ({ className = 'h-7' }) => (

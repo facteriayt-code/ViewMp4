@@ -14,7 +14,7 @@ export const StreamingPlatformLogosBar: React.FC<StreamingPlatformLogosBarProps>
   }[] = [
     { id: 'netflix', name: 'Netflix', logo: <NetflixLogo className="h-5 sm:h-6" /> },
     { id: 'prime', name: 'Prime Video', logo: <PrimeVideoLogo className="h-5 sm:h-6" /> },
-    { id: 'disney', name: 'Disney+', logo: <DisneyPlusLogo className="h-5 sm:h-6" /> },
+    { id: 'disney', name: 'JioHotstar', logo: <DisneyPlusLogo className="h-5 sm:h-6" /> },
     { id: 'appletv', name: 'Apple TV+', logo: <AppleTvLogo className="h-5 sm:h-6" /> },
     { id: 'max', name: 'Max', logo: <MaxLogo className="h-5 sm:h-6" /> },
     { id: 'hulu', name: 'Hulu', logo: <HuluLogo className="h-5 sm:h-6" /> }

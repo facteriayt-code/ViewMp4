@@ -223,7 +223,7 @@ const Navbar: React.FC<NavbarProps> = ({
                 {[
                   { id: 'netflix' as PlatformId, name: 'Netflix', color: '#E50914' },
                   { id: 'prime' as PlatformId, name: 'Prime Video', color: '#00A8E1' },
-                  { id: 'disney' as PlatformId, name: 'Disney+', color: '#113CCF' },
+                  { id: 'disney' as PlatformId, name: 'JioHotstar', color: '#E11D74' },
                   { id: 'appletv' as PlatformId, name: 'Apple TV+', color: '#FFFFFF' },
                   { id: 'max' as PlatformId, name: 'Max', color: '#7B2CBF' },
                   { id: 'hulu' as PlatformId, name: 'Hulu', color: '#1CE783' }

@@ -782,14 +782,14 @@ const App: React.FC = () => {
   };
 
   return (
-    <div className="min-h-screen bg-[#08080a] text-white pb-24 overflow-x-hidden">
+    <div className="min-h-screen bg-[#08080a] text-white pb-24 overflow-x-clip">
       {!isAgeVerified && <AgeDisclaimer onVerify={() => {
         setIsAgeVerified(true);
         localStorage.setItem(STORAGE_KEYS.AGE_VERIFIED, 'true');
       }} />}
 
-      {/* Bingr Unified Navigation: Hidden inside Netflix & Prime Video replicas so their native bottom bars never overlap */}
-      {activePlatform !== 'netflix' && activePlatform !== 'prime' && (
+      {/* Bingr Unified Navigation: Hidden inside Netflix, Prime Video & JioHotstar replicas so their native bottom bars never overlap */}
+      {activePlatform !== 'netflix' && activePlatform !== 'prime' && activePlatform !== 'disney' && (
         <BingrNavigation
           activeTab={bingrActiveTab}
           onTabChange={setBingrActiveTab}
@@ -825,12 +825,16 @@ const App: React.FC = () => {
       {activePlatform ? (
         <div 
           key={activePlatform} 
-          className={`${activePlatform === 'netflix' || activePlatform === 'prime' ? '' : 'md:pl-20'} transition-all duration-700 ease-out origin-center ${
+          className={`${
+            activePlatform === 'netflix' || activePlatform === 'prime' || activePlatform === 'disney'
+              ? ''
+              : 'md:pl-20'
+          } ${
             transitionState.isActive
               ? transitionState.isZoomingIn
-                ? 'animate-platform-zoom-in filter-none brightness-100 opacity-100'
-                : 'filter blur-2xl brightness-75 scale-[0.96] opacity-80 pointer-events-none'
-              : 'filter-none brightness-100 scale-100 opacity-100'
+                ? 'transition-all duration-700 ease-out origin-center animate-platform-zoom-in opacity-100'
+                : 'transition-all duration-700 ease-out origin-center filter blur-2xl brightness-75 scale-[0.96] opacity-80 pointer-events-none'
+              : ''
           }`}
         >
           <StreamingPlatformReplica
@@ -845,12 +849,12 @@ const App: React.FC = () => {
       ) : (
         <div 
           key="geministream-main-site" 
-          className={`md:pl-20 transition-all duration-700 ease-out origin-center ${
+          className={`md:pl-20 ${
             transitionState.isActive
               ? transitionState.isZoomingIn
-                ? 'animate-platform-zoom-in filter-none brightness-100 opacity-100'
-                : 'filter blur-2xl brightness-75 scale-[0.96] opacity-80 pointer-events-none'
-              : 'filter-none brightness-100 scale-100 opacity-100'
+                ? 'transition-all duration-700 ease-out origin-center animate-platform-zoom-in opacity-100'
+                : 'transition-all duration-700 ease-out origin-center filter blur-2xl brightness-75 scale-[0.96] opacity-80 pointer-events-none'
+              : ''
           }`}
         >
           <Navbar 

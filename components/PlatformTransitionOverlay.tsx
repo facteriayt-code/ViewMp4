@@ -53,11 +53,11 @@ export const PLATFORM_THEMES: Record<TransitionEntity, PlatformTheme> = {
     tagline: 'Prime Original Series & Movies'
   },
   disney: {
-    name: 'Disney+',
-    primaryColor: '#113CCF',
-    glowColor: 'rgba(17, 60, 207, 0.4)',
+    name: 'JioHotstar',
+    primaryColor: '#E11D74',
+    glowColor: 'rgba(225, 29, 116, 0.45)',
     logo: <DisneyPlusLogo className="h-8 sm:h-10" />,
-    tagline: 'Endless Stories & Cinematic Universes'
+    tagline: 'Infinite Possibilities · Movies, Shows & Sports'
   },
   appletv: {
     name: 'Apple TV+',
