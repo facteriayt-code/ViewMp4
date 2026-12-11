@@ -788,28 +788,30 @@ const App: React.FC = () => {
         localStorage.setItem(STORAGE_KEYS.AGE_VERIFIED, 'true');
       }} />}
 
-      {/* Bingr Unified Navigation: Left Sidebar on Desktop & Floating Dock on Mobile */}
-      <BingrNavigation
-        activeTab={bingrActiveTab}
-        onTabChange={setBingrActiveTab}
-        user={user}
-        onOpenSearch={handleBingrOpenSearch}
-        onOpenRandom={handleBingrOpenRandom}
-        onOpenRecommendations={handleBingrOpenRecommendations}
-        onOpenAccount={handleBingrOpenAccount}
-        onOpenChat={() => {
-          setChatTab('community');
-          setShowChatModal(true);
-        }}
-        onOpenGoogleChat={() => {
-          setChatTab('google');
-          setShowChatModal(true);
-        }}
-        onSelectPlatform={(pid) => {
-          handleSelectPlatform(pid);
-        }}
-        onGoHome={handleBingrGoHome}
-      />
+      {/* Bingr Unified Navigation: Hidden inside Netflix replica so its native bottom bar never overlaps */}
+      {activePlatform !== 'netflix' && (
+        <BingrNavigation
+          activeTab={bingrActiveTab}
+          onTabChange={setBingrActiveTab}
+          user={user}
+          onOpenSearch={handleBingrOpenSearch}
+          onOpenRandom={handleBingrOpenRandom}
+          onOpenRecommendations={handleBingrOpenRecommendations}
+          onOpenAccount={handleBingrOpenAccount}
+          onOpenChat={() => {
+            setChatTab('community');
+            setShowChatModal(true);
+          }}
+          onOpenGoogleChat={() => {
+            setChatTab('google');
+            setShowChatModal(true);
+          }}
+          onSelectPlatform={(pid) => {
+            handleSelectPlatform(pid);
+          }}
+          onGoHome={handleBingrGoHome}
+        />
+      )}
       
       {/* Platform Transition Overlay with Blur & Zoom-In Coordination */}
       <PlatformTransitionOverlay
@@ -823,7 +825,7 @@ const App: React.FC = () => {
       {activePlatform ? (
         <div 
           key={activePlatform} 
-          className={`md:pl-20 transition-all duration-700 ease-out origin-center ${
+          className={`${activePlatform === 'netflix' ? '' : 'md:pl-20'} transition-all duration-700 ease-out origin-center ${
             transitionState.isActive
               ? transitionState.isZoomingIn
                 ? 'animate-platform-zoom-in filter-none brightness-100 opacity-100'
