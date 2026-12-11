@@ -7,69 +7,34 @@ interface StreamingPlatformLogosBarProps {
 }
 
 export const StreamingPlatformLogosBar: React.FC<StreamingPlatformLogosBarProps> = ({ onSelectPlatform }) => {
-  const platforms: { 
-    id: PlatformId; 
-    name: string; 
-    logo: React.ReactNode; 
-    hoverBorder: string;
-    hoverGlow: string;
+  const platforms: {
+    id: PlatformId;
+    name: string;
+    logo: React.ReactNode;
   }[] = [
-    { 
-      id: 'netflix', 
-      name: 'Netflix', 
-      logo: <NetflixLogo className="h-5 sm:h-6 md:h-7" />, 
-      hoverBorder: 'hover:border-red-600/70',
-      hoverGlow: 'hover:shadow-[0_4px_20px_rgba(229,9,20,0.35)]'
-    },
-    { 
-      id: 'prime', 
-      name: 'Prime Video', 
-      logo: <PrimeVideoLogo className="h-5 sm:h-6 md:h-7" />, 
-      hoverBorder: 'hover:border-cyan-400/70',
-      hoverGlow: 'hover:shadow-[0_4px_20px_rgba(0,168,225,0.35)]'
-    },
-    { 
-      id: 'disney', 
-      name: 'Disney+', 
-      logo: <DisneyPlusLogo className="h-5 sm:h-6 md:h-7" />, 
-      hoverBorder: 'hover:border-blue-500/70',
-      hoverGlow: 'hover:shadow-[0_4px_20px_rgba(17,60,207,0.35)]'
-    },
-    { 
-      id: 'appletv', 
-      name: 'Apple TV+', 
-      logo: <AppleTvLogo className="h-5 sm:h-6 md:h-7" />, 
-      hoverBorder: 'hover:border-white/70',
-      hoverGlow: 'hover:shadow-[0_4px_20px_rgba(255,255,255,0.25)]'
-    },
-    { 
-      id: 'max', 
-      name: 'Max', 
-      logo: <MaxLogo className="h-5 sm:h-6 md:h-7" />, 
-      hoverBorder: 'hover:border-purple-500/70',
-      hoverGlow: 'hover:shadow-[0_4px_20px_rgba(123,44,191,0.35)]'
-    },
-    { 
-      id: 'hulu', 
-      name: 'Hulu', 
-      logo: <HuluLogo className="h-5 sm:h-6 md:h-7" />, 
-      hoverBorder: 'hover:border-emerald-500/70',
-      hoverGlow: 'hover:shadow-[0_4px_20px_rgba(28,231,131,0.35)]'
-    },
+    { id: 'netflix', name: 'Netflix', logo: <NetflixLogo className="h-5 sm:h-6" /> },
+    { id: 'prime', name: 'Prime Video', logo: <PrimeVideoLogo className="h-5 sm:h-6" /> },
+    { id: 'disney', name: 'Disney+', logo: <DisneyPlusLogo className="h-5 sm:h-6" /> },
+    { id: 'appletv', name: 'Apple TV+', logo: <AppleTvLogo className="h-5 sm:h-6" /> },
+    { id: 'max', name: 'Max', logo: <MaxLogo className="h-5 sm:h-6" /> },
+    { id: 'hulu', name: 'Hulu', logo: <HuluLogo className="h-5 sm:h-6" /> }
   ];
 
   return (
-    <section className="px-3 sm:px-6 md:px-12 py-2 sm:py-3 relative z-20" aria-label="Streaming Platform Hubs">
-      <div className="grid grid-cols-3 sm:grid-cols-3 lg:grid-cols-6 gap-2 sm:gap-3">
+    <section
+      className="px-4 sm:px-8 md:px-12 lg:px-14 mb-8 sm:mb-11 relative z-20"
+      aria-label="Streaming Platform Hubs"
+    >
+      <div className="grid grid-cols-3 lg:grid-cols-6 gap-2.5 sm:gap-3">
         {platforms.map((p) => (
           <button
             key={p.id}
             type="button"
             onClick={() => onSelectPlatform(p.id)}
-            className={`group flex items-center justify-center py-2.5 sm:py-3.5 px-2 sm:px-4 bg-zinc-950/70 hover:bg-zinc-900 border border-white/10 ${p.hoverBorder} ${p.hoverGlow} rounded-xl sm:rounded-2xl transition-all duration-300 hover:scale-[1.03] active:scale-95 shadow-md`}
-            title={`Open ${p.name}`}
+            className="group flex items-center justify-center py-3 sm:py-3.5 px-3 bg-white/[0.04] hover:bg-white/[0.09] border border-white/[0.08] hover:border-white/20 rounded-2xl transition-all duration-200 active:scale-[0.98]"
+            title={`Browse ${p.name}`}
           >
-            <div className="transition-transform duration-300 group-hover:scale-105 scale-90 sm:scale-100">
+            <div className="opacity-85 group-hover:opacity-100 group-hover:scale-105 transition-all duration-200 scale-90 sm:scale-100">
               {p.logo}
             </div>
           </button>
@@ -78,4 +43,5 @@ export const StreamingPlatformLogosBar: React.FC<StreamingPlatformLogosBarProps>
     </section>
   );
 };
+
 export default StreamingPlatformLogosBar;

@@ -6,7 +6,7 @@
     <meta name="6a97888e-site-verification" content="1ed1fd65eee7df4de5588fe9a168ef1b">
     <meta name="cb45746ba069cd9513102b21df84acc380d8c81d" content="cb45746ba069cd9513102b21df84acc380d8c81d" />
     <meta name="clckd" content="8f95429892fd6ff713903651a9121d5e" />
-    <meta name="theme-color" content="#0f1014" />
+    <meta name="theme-color" content="#08080a" />
     <meta name="color-scheme" content="dark" />
     
     <!-- Progressive Web App (PWA) Standards for Chrome, Android & iOS Installability -->
@@ -81,8 +81,10 @@
         theme: {
           extend: {
             fontFamily: {
-              royal: ['Cinzel', 'Cinzel Decorative', 'Cormorant Garamond', 'Trajan Pro', 'Georgia', 'serif'],
-              cinema: ['Cinzel', 'Cinzel Decorative', 'Georgia', 'serif']
+              sans: ['Plus Jakarta Sans', 'system-ui', '-apple-system', 'sans-serif'],
+              display: ['Playfair Display', 'Georgia', 'serif'],
+              royal: ['Cinzel', 'Playfair Display', 'Georgia', 'serif'],
+              cinema: ['Playfair Display', 'Cinzel', 'Georgia', 'serif']
             }
           }
         }
@@ -111,7 +113,7 @@
     <link rel="preconnect" href="https://esm.sh" crossorigin>
     <link rel="preconnect" href="https://fonts.googleapis.com">
     <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
-    <link href="https://fonts.googleapis.com/css2?family=Cinzel:wght@600;700;800;900&family=Cinzel+Decorative:wght@700;900&family=Cormorant+Garamond:ital,wght@0,600;0,700;1,700&family=Inter:wght@300;400;500;600;700;800;900&display=swap" rel="stylesheet">
+    <link href="https://fonts.googleapis.com/css2?family=Cinzel:wght@600;700;800&family=Playfair+Display:ital,wght@0,600;0,700;0,800;1,700&family=Plus+Jakarta+Sans:wght@400;500;600;700;800&display=swap" rel="stylesheet">
     
     <style>
         html {
@@ -121,8 +123,8 @@
             -moz-osx-font-smoothing: grayscale;
         }
         body {
-            font-family: 'Inter', system-ui, -apple-system, sans-serif;
-            background-color: #090b10;
+            font-family: 'Plus Jakarta Sans', system-ui, -apple-system, sans-serif;
+            background-color: #08080a;
             color: #ffffff;
             margin: 0;
             overflow-x: hidden;
@@ -139,19 +141,22 @@
             contain-intrinsic-size: 185px 278px;
             transform: translateZ(0);
         }
+        .font-display {
+            font-family: 'Playfair Display', Georgia, serif;
+        }
         .font-cinema, .font-royal, .font-bold-royal {
-            font-family: 'Cinzel', 'Cinzel Decorative', 'Cormorant Garamond', 'Trajan Pro', Georgia, serif !important;
+            font-family: 'Cinzel', 'Playfair Display', Georgia, serif !important;
             letter-spacing: 0.04em;
         }
         .font-royal-title {
-            font-family: 'Cinzel Decorative', 'Cinzel', 'Cormorant Garamond', serif !important;
-            letter-spacing: 0.05em;
+            font-family: 'Playfair Display', 'Cinzel', serif !important;
+            letter-spacing: 0.02em;
         }
-        ::-webkit-scrollbar { width: 8px; height: 8px; }
-        ::-webkit-scrollbar-track { background: #090b10; }
-        ::-webkit-scrollbar-thumb { background: #1c202e; border-radius: 4px; }
-        ::-webkit-scrollbar-thumb:hover { background: #2f354a; }
-        .netflix-gradient { background: linear-gradient(to top, #090b10 0%, rgba(9, 11, 16, 0) 100%); }
+        ::-webkit-scrollbar { width: 6px; height: 6px; }
+        ::-webkit-scrollbar-track { background: #08080a; }
+        ::-webkit-scrollbar-thumb { background: #222228; border-radius: 999px; }
+        ::-webkit-scrollbar-thumb:hover { background: #363640; }
+        .netflix-gradient { background: linear-gradient(to top, #08080a 0%, rgba(8, 8, 10, 0) 100%); }
         @keyframes platformFadeIn {
             0% {
                 opacity: 0;

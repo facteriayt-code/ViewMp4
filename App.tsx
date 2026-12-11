@@ -11,13 +11,11 @@ import AgeDisclaimer from './components/AgeDisclaimer.tsx';
 import NativeAd from './components/NativeAd.tsx';
 import AdBanner from './components/AdBanner.tsx';
 import IntermissionAd from './components/IntermissionAd.tsx';
-import CategoryShareBar from './components/CategoryShareBar.tsx';
 import { INITIAL_MOVIES } from './constants.ts';
 import { Movie, User, ContinueWatchingItem } from './types.ts';
 import { getAllVideosFromCloud } from './services/storageService.ts';
 import { supabase } from './services/supabaseClient.ts';
 import { signOut, subscribeToAuth, getStoredUser } from './services/authService.ts';
-import { Database, Wifi, WifiOff, Loader2, X, Search, Sparkles, Play, Info, Plus, Check, Film, Tv, ExternalLink, Dices } from 'lucide-react';
 import { 
   searchWatchmode, 
   getWatchmodeDetails, 
@@ -40,13 +38,13 @@ import { PersonalizedRecommendationsModal } from './components/PersonalizedRecom
 import { AccountInfoModal } from './components/AccountInfoModal.tsx';
 import { PlatformMovieDetailsModal } from './components/PlatformMovieDetailsModal.tsx';
 import { CommunityChatModal } from './components/CommunityChatModal.tsx';
-import { CommunityChatWidget } from './components/CommunityChatWidget.tsx';
 import { OfflineIndicator } from './components/OfflineIndicator.tsx';
 import { PlatformTransitionOverlay, TransitionEntity } from './components/PlatformTransitionOverlay.tsx';
 
 const STORAGE_KEYS = {
   HISTORY: 'gemini_stream_history',
-  AGE_VERIFIED: 'geministream_age_verified'
+  AGE_VERIFIED: 'geministream_age_verified',
+  ADS_ENABLED: 'geministream_ads_enabled'
 };
 
 const App: React.FC = () => {
@@ -78,6 +76,36 @@ const App: React.FC = () => {
   const [showChatModal, setShowChatModal] = useState(false);
   const [chatTab, setChatTab] = useState<'community' | 'google'>('community');
   const [bingrActiveTab, setBingrActiveTab] = useState<BingrNavTab>('home');
+  const [adsEnabled, setAdsEnabled] = useState<boolean>(() => {
+    try {
+      const stored = localStorage.getItem(STORAGE_KEYS.ADS_ENABLED);
+      return stored === null ? true : stored === 'true';
+    } catch {
+      return true;
+    }
+  });
+
+  const handleToggleAds = () => {
+    setAdsEnabled((prev) => {
+      const next = !prev;
+      try {
+        localStorage.setItem(STORAGE_KEYS.ADS_ENABLED, String(next));
+      } catch {
+        // ignore
+      }
+      return next;
+    });
+  };
+
+  const handleJumpToSection = (sectionId: string) => {
+    setTimeout(() => {
+      const el = document.getElementById(sectionId);
+      if (el) {
+        const y = el.getBoundingClientRect().top + window.scrollY - 88;
+        window.scrollTo({ top: y, behavior: 'smooth' });
+      }
+    }, 40);
+  };
   const [tmdbSpotlightMovies, setTmdbSpotlightMovies] = useState<Movie[]>(() => {
     try {
       const cached = localStorage.getItem('tmdb_popular_spotlight_v1');
@@ -501,50 +529,50 @@ const App: React.FC = () => {
 
     return [
       { 
-        title: 'Indian Blockbusters & Great Cinema', 
+        title: 'Indian Blockbusters', 
         movies: indianBlockbusters
       },
       { 
-        title: 'Personalized For You (Bingr Algorithm)', 
+        title: 'Recommended For You', 
         movies: personalizedList 
       },
       { 
-        title: 'Trending Now (Blockbusters & Hits)', 
+        title: 'Trending Now', 
         movies: pool.slice(0, 20) 
       },
       {
-        title: 'Anime & Animated Hits (AniList VIP)',
+        title: 'Anime & Animated',
         movies: pool.filter(m => m.anilistId || m.anist_ids || /anime|animation/i.test(`${m.genre} ${m.title}`)).slice(0, 24)
       },
       { 
-        title: 'Top TV Series & Binge Shows', 
+        title: 'Top TV Series', 
         movies: tvShows.slice(0, 20) 
       },
       { 
-        title: 'Top Rated Movies & Masterpieces', 
+        title: 'Top Rated Movies', 
         movies: [...moviesOnly].sort((a,b) => (b.userRating || 0) - (a.userRating || 0)).slice(0, 20) 
       },
       { 
-        title: 'Sci-Fi & Cosmic Adventures', 
+        title: 'Sci-Fi & Adventures', 
         movies: pool.filter(m => /sci-fi|science fiction|space|alien|interstellar|inception|dune|matrix|avatar/i.test(`${m.genre} ${m.title}`)).slice(0, 24) 
       },
       { 
-        title: 'Action & Adventure Hits', 
+        title: 'Action & Thrillers', 
         movies: pool.filter(m => /action|adventure|thriller|knight|rings|spider|deadpool|wick|gladiator|batman|avengers|fast/i.test(`${m.genre} ${m.title}`)).slice(0, 24) 
       },
       { 
-        title: 'Popular Streaming Catalog', 
+        title: 'Popular Catalog', 
         movies: pool.slice(0, 32) 
       }
     ];
   }, [filteredMovies, indianBlockbusters, continueWatchingItems]);
 
-  // Featured Hero movie and spotlight carousel playlist (matches popular movies from TMDb / https://www.themoviedb.org/movie)
+  // Featured Hero movie and spotlight carousel playlist (5 items matching horizontal dash indicator)
   const featuredSpotlightMovies = useMemo(() => {
     if (tmdbSpotlightMovies && tmdbSpotlightMovies.length > 0) {
-      return tmdbSpotlightMovies.slice(0, 6);
+      return tmdbSpotlightMovies.slice(0, 5);
     }
-    return movies.filter(m => !m.isUserUploaded && (m.backdrop || m.thumbnail)).slice(0, 6);
+    return movies.filter(m => !m.isUserUploaded && (m.backdrop || m.thumbnail)).slice(0, 5);
   }, [tmdbSpotlightMovies, movies]);
 
   const heroMovie = useMemo(() => {
@@ -754,7 +782,7 @@ const App: React.FC = () => {
   };
 
   return (
-    <div className="min-h-screen pb-20 overflow-x-hidden">
+    <div className="min-h-screen bg-[#08080a] text-white pb-24 overflow-x-hidden">
       {!isAgeVerified && <AgeDisclaimer onVerify={() => {
         setIsAgeVerified(true);
         localStorage.setItem(STORAGE_KEYS.AGE_VERIFIED, 'true');
@@ -850,6 +878,10 @@ const App: React.FC = () => {
               setChatTab('google');
               setShowChatModal(true);
             }}
+            onOpenAccount={() => setShowAccountModal(true)}
+            onJumpToSection={handleJumpToSection}
+            adsEnabled={adsEnabled}
+            onToggleAds={handleToggleAds}
             onSearch={(term) => {
               setSearchTerm(term);
             }}
@@ -890,30 +922,23 @@ const App: React.FC = () => {
                 onPlay={handlePlay} 
               />
 
-              {/* Single clean Streaming Platform Logos Bar (only logos, only once on homepage, no instructions) */}
-              <StreamingPlatformLogosBar onSelectPlatform={handleSelectPlatform} />
-
-              <CategoryShareBar 
-                onCategoryClick={handleCategoryScroll} 
-                activeCategory={activeCategory} 
-                onOpenRandom={() => setShowRandomModal(true)}
-                onOpenRecommendations={() => setShowRecommendationsModal(true)}
-              />
-
-              <div className="relative z-20 space-y-4">
-                {isSyncing && (
-                  <div className="flex items-center justify-center space-x-2 text-red-600 bg-black/40 backdrop-blur-md py-2 px-4 rounded-full w-fit mx-auto border border-red-600/20 shadow-lg mt-8">
-                     <Loader2 className="w-4 h-4 animate-spin" />
-                     <span className="text-[10px] font-black uppercase tracking-[0.2em]">Syncing Broadcasts</span>
-                  </div>
-                )}
-
-                {!isOnline && (
-                  <div className="flex items-center justify-center space-x-2 text-amber-500 bg-black/40 backdrop-blur-md py-2 px-4 rounded-full w-fit mx-auto border border-amber-500/20 shadow-lg animate-bounce mt-8">
-                     <WifiOff className="w-4 h-4" />
-                     <span className="text-[10px] font-black uppercase tracking-[0.2em]">Offline Mode</span>
-                  </div>
-                )}
+              {/* Homepage Feed — Top 10 immediately below Hero to peek into the first viewport */}
+              <div className="relative z-20 -mt-2 sm:-mt-3">
+                <div id="row-top-10" className="scroll-mt-24">
+                  {netflixTop10.length > 0 && (
+                    <MovieRow 
+                      title="Top 10" 
+                      rowId="row-top-10-featured"
+                      movies={netflixTop10} 
+                      onMovieClick={handleSelectMovie} 
+                      onPlay={handlePlay} 
+                      isTop10={true}
+                      sourceUrl="https://www.netflix.com/tudum/top10/india"
+                      onSync={() => handleSyncTop10('netflix')}
+                      isSyncing={syncingTop10.netflix}
+                    />
+                  )}
+                </div>
 
                 {/* Continue Watching Section */}
                 {continueWatchingItems.length > 0 && (
@@ -934,54 +959,37 @@ const App: React.FC = () => {
                   </div>
                 )}
 
-                {/* Normal Homepage Feed */}
-                <div className="space-y-4">
-                  {/* Top 10 Section on Netflix & Prime Video India */}
-                  <div id="row-top-10" className="space-y-4 scroll-mt-28">
-                    {/* Top 10 on Netflix India Today (According to Netflix Tudum) */}
-                    {netflixTop10.length > 0 && (
+                {/* Streaming Platform Hubs */}
+                <StreamingPlatformLogosBar onSelectPlatform={handleSelectPlatform} />
+
+                {/* Top 10 on Prime Video */}
+                {primeTop10.length > 0 && (
+                  <MovieRow 
+                    title="Top 10 on Prime Video" 
+                    movies={primeTop10} 
+                    onMovieClick={handleSelectMovie} 
+                    onPlay={handlePlay} 
+                    isTop10={true}
+                    sourceUrl="https://flixpatrol.com/top10/amazon-prime/india/"
+                    onSync={() => handleSyncTop10('prime')}
+                    isSyncing={syncingTop10.prime}
+                  />
+                )}
+
+                {rows.map((row, idx) => (
+                  row.movies.length > 0 && (
+                    <React.Fragment key={row.title}>
                       <MovieRow 
-                        title="Top 10 on Netflix India Today" 
-                        movies={netflixTop10} 
+                        title={row.title} 
+                        movies={row.movies} 
                         onMovieClick={handleSelectMovie} 
                         onPlay={handlePlay} 
-                        isTop10={true}
-                        sourceUrl="https://www.netflix.com/tudum/top10/india"
-                        onSync={() => handleSyncTop10('netflix')}
-                        isSyncing={syncingTop10.netflix}
                       />
-                    )}
-
-                    {/* Top 10 on Prime Video India Today */}
-                    {primeTop10.length > 0 && (
-                      <MovieRow 
-                        title="Top 10 on Prime Video India Today" 
-                        movies={primeTop10} 
-                        onMovieClick={handleSelectMovie} 
-                        onPlay={handlePlay} 
-                        isTop10={true}
-                        sourceUrl="https://flixpatrol.com/top10/amazon-prime/india/"
-                        onSync={() => handleSyncTop10('prime')}
-                        isSyncing={syncingTop10.prime}
-                      />
-                    )}
-                  </div>
-
-                  {rows.map((row, idx) => (
-                    row.movies.length > 0 && (
-                      <React.Fragment key={row.title}>
-                        <MovieRow 
-                          title={row.title} 
-                          movies={row.movies} 
-                          onMovieClick={handleSelectMovie} 
-                          onPlay={handlePlay} 
-                        />
-                        {idx === 0 && <AdBanner />}
-                        {idx === 2 && <NativeAd />}
-                      </React.Fragment>
-                    )
-                  ))}
-                </div>
+                      {adsEnabled && idx === 0 && <AdBanner />}
+                      {adsEnabled && idx === 2 && <NativeAd />}
+                    </React.Fragment>
+                  )
+                ))}
               </div>
             </>
           )}
@@ -1136,19 +1144,6 @@ const App: React.FC = () => {
         continueWatchingItems={continueWatchingItems}
         onPlayMovie={handlePlay}
         onSelectMovie={handleSelectMovie}
-      />
-
-      {/* Community Live Chat Floating Widget (All users connected, 12h auto-delete) */}
-      <CommunityChatWidget
-        isOpen={showChatModal || showLoginModal || showAccountModal || showUploadModal || showAdGuardModal || !!selectedMovie || !!playingMovie}
-        onOpenChat={() => {
-          setChatTab('community');
-          setShowChatModal(true);
-        }}
-        onOpenGoogleChat={() => {
-          setChatTab('google');
-          setShowChatModal(true);
-        }}
       />
 
       {/* Community Live Chat & Google Chat Window */}
