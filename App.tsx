@@ -788,8 +788,8 @@ const App: React.FC = () => {
         localStorage.setItem(STORAGE_KEYS.AGE_VERIFIED, 'true');
       }} />}
 
-      {/* Bingr Unified Navigation: Hidden inside Netflix replica so its native bottom bar never overlaps */}
-      {activePlatform !== 'netflix' && (
+      {/* Bingr Unified Navigation: Hidden inside Netflix & Prime Video replicas so their native bottom bars never overlap */}
+      {activePlatform !== 'netflix' && activePlatform !== 'prime' && (
         <BingrNavigation
           activeTab={bingrActiveTab}
           onTabChange={setBingrActiveTab}
@@ -825,7 +825,7 @@ const App: React.FC = () => {
       {activePlatform ? (
         <div 
           key={activePlatform} 
-          className={`${activePlatform === 'netflix' ? '' : 'md:pl-20'} transition-all duration-700 ease-out origin-center ${
+          className={`${activePlatform === 'netflix' || activePlatform === 'prime' ? '' : 'md:pl-20'} transition-all duration-700 ease-out origin-center ${
             transitionState.isActive
               ? transitionState.isZoomingIn
                 ? 'animate-platform-zoom-in filter-none brightness-100 opacity-100'

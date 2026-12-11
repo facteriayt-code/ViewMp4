@@ -11,6 +11,7 @@ import { ReportIssueModal } from './ReportIssueModal.tsx';
 import { getPlatformTop10, Top10PlatformData, NETFLIX_TUDUM_SNAPSHOT, PRIME_FLIXPATROL_SNAPSHOT } from '../services/top10Service.ts';
 import { toggleSaveMovie, isMovieSaved } from '../services/userLibraryService.ts';
 import { NetflixReplica } from './NetflixReplica.tsx';
+import { PrimeVideoReplica } from './PrimeVideoReplica.tsx';
 
 interface StreamingPlatformReplicaProps {
   platformId: PlatformId;
@@ -25,6 +26,17 @@ export const StreamingPlatformReplica: React.FC<StreamingPlatformReplicaProps> =
   if (props.platformId === 'netflix') {
     return (
       <NetflixReplica
+        movies={props.movies}
+        onSelectPlatform={props.onSelectPlatform}
+        onExit={props.onExit}
+        onPlay={props.onPlay}
+        onSelectMovie={props.onSelectMovie}
+      />
+    );
+  }
+  if (props.platformId === 'prime') {
+    return (
+      <PrimeVideoReplica
         movies={props.movies}
         onSelectPlatform={props.onSelectPlatform}
         onExit={props.onExit}
