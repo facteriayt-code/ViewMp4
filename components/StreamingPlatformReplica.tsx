@@ -13,6 +13,8 @@ import { toggleSaveMovie, isMovieSaved } from '../services/userLibraryService.ts
 import { NetflixReplica } from './NetflixReplica.tsx';
 import { PrimeVideoReplica } from './PrimeVideoReplica.tsx';
 import { JioHotstarReplica } from './JioHotstarReplica.tsx';
+import { AppleTvReplica } from './AppleTvReplica.tsx';
+import { HuluReplica } from './HuluReplica.tsx';
 
 interface StreamingPlatformReplicaProps {
   platformId: PlatformId;
@@ -49,6 +51,28 @@ export const StreamingPlatformReplica: React.FC<StreamingPlatformReplicaProps> =
   if (props.platformId === 'disney') {
     return (
       <JioHotstarReplica
+        movies={props.movies}
+        onSelectPlatform={props.onSelectPlatform}
+        onExit={props.onExit}
+        onPlay={props.onPlay}
+        onSelectMovie={props.onSelectMovie}
+      />
+    );
+  }
+  if (props.platformId === 'appletv') {
+    return (
+      <AppleTvReplica
+        movies={props.movies}
+        onSelectPlatform={props.onSelectPlatform}
+        onExit={props.onExit}
+        onPlay={props.onPlay}
+        onSelectMovie={props.onSelectMovie}
+      />
+    );
+  }
+  if (props.platformId === 'hulu') {
+    return (
+      <HuluReplica
         movies={props.movies}
         onSelectPlatform={props.onSelectPlatform}
         onExit={props.onExit}
