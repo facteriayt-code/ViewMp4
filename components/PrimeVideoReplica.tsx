@@ -15,6 +15,7 @@ import {
   ArrowLeft,
   ChevronLeft,
   ChevronRight,
+  ChevronDown,
   SlidersHorizontal,
   Bookmark,
   ExternalLink
@@ -32,7 +33,16 @@ import {
   subscribeToContinueWatching
 } from '../services/continueWatchingService.ts';
 import { toggleSaveMovie, getSavedMovieIdSet } from '../services/userLibraryService.ts';
-import { searchWatchmode, WatchmodeSearchResult } from '../services/watchmodeService.ts';
+import {
+  searchWatchmode,
+  WatchmodeSearchResult,
+  fetchTmdbFullMovieDetails,
+  TmdbFullMovieDetails,
+  fetchSeasonEpisodes,
+  TvEpisode,
+  getUniqueEpisodeThumbnail
+} from '../services/watchmodeService.ts';
+import { isTvOrSeries } from '../services/streamService.ts';
 import { SearchBoxResults } from './SearchBoxResults.tsx';
 import {
   NetflixLogo,
@@ -205,7 +215,11 @@ export const PrimeVideoReplica: React.FC<PrimeVideoReplicaProps> = ({
 
   // Prime in-app Details view (matches Moonfall screen in mockup!)
   const [primeDetailMovie, setPrimeDetailMovie] = useState<Movie | null>(null);
-  const [detailTab, setDetailTab] = useState<'related' | 'info'>('related');
+  const [detailTab, setDetailTab] = useState<'episodes' | 'related' | 'info'>('related');
+  const [detailTmdbInfo, setDetailTmdbInfo] = useState<TmdbFullMovieDetails | null>(null);
+  const [detailSeason, setDetailSeason] = useState<number>(1);
+  const [detailEpisodes, setDetailEpisodes] = useState<TvEpisode[]>([]);
+  const [isLoadingDetailEpisodes, setIsLoadingDetailEpisodes] = useState(false);
 
   // Search & Genres discovery screen (matches right column of mockup!)
   const [searchQuery, setSearchQuery] = useState('');
@@ -413,9 +427,86 @@ export const PrimeVideoReplica: React.FC<PrimeVideoReplicaProps> = ({
     );
   }, [primeDetailMovie, primePool]);
 
+  const detailIsTv = useMemo(
+    () => (primeDetailMovie ? isTvOrSeries(primeDetailMovie) || !!primeDetailMovie.isTv : false),
+    [primeDetailMovie]
+  );
+
+  // Fetch TMDb full details (seasons list) when primeDetailMovie opens
+  useEffect(() => {
+    if (!primeDetailMovie) {
+      setDetailTmdbInfo(null);
+      setDetailEpisodes([]);
+      return;
+    }
+    let active = true;
+    setDetailTmdbInfo(null);
+    fetchTmdbFullMovieDetails({ ...primeDetailMovie, isTv: detailIsTv })
+      .then((info) => {
+        if (active && info) setDetailTmdbInfo(info);
+      })
+      .catch(() => {});
+    return () => {
+      active = false;
+    };
+  }, [primeDetailMovie?.id, detailIsTv]);
+
+  const detailSeasonsList = useMemo(() => {
+    if (!detailIsTv) return [];
+    if (detailTmdbInfo?.seasons && detailTmdbInfo.seasons.length > 0) {
+      return detailTmdbInfo.seasons.map((s) => ({
+        number: s.season_number,
+        name: s.name || `Season ${s.season_number}`,
+        episodeCount: s.episode_count
+      }));
+    }
+    const fallbackCount = Math.max(detailSeason, 4);
+    return Array.from({ length: fallbackCount }, (_, idx) => ({
+      number: idx + 1,
+      name: `Season ${idx + 1}`,
+      episodeCount: 8
+    }));
+  }, [detailIsTv, detailTmdbInfo?.seasons, detailSeason]);
+
+  // Fetch episodes for the active season in Prime detail view
+  useEffect(() => {
+    if (!primeDetailMovie || !detailIsTv) {
+      setDetailEpisodes([]);
+      return;
+    }
+    let active = true;
+    setIsLoadingDetailEpisodes(true);
+    fetchSeasonEpisodes({ ...primeDetailMovie, isTv: true }, detailSeason)
+      .then((eps) => {
+        if (!active) return;
+        if (eps.length > 0) {
+          setDetailEpisodes(eps);
+        } else {
+          setDetailEpisodes(
+            Array.from({ length: 8 }, (_, i) => ({
+              number: i + 1,
+              title: `Episode ${i + 1}`,
+              duration: `${45 + ((i * 3) % 15)}m`,
+              overview: `Season ${detailSeason}, Episode ${i + 1} of ${primeDetailMovie.title}.`,
+              thumbnail: getUniqueEpisodeThumbnail(primeDetailMovie.title, detailSeason, i + 1)
+            }))
+          );
+        }
+        setIsLoadingDetailEpisodes(false);
+      })
+      .catch(() => {
+        if (active) setIsLoadingDetailEpisodes(false);
+      });
+    return () => {
+      active = false;
+    };
+  }, [primeDetailMovie?.id, primeDetailMovie?.title, detailIsTv, detailSeason]);
+
   const openPrimeDetails = (movie: Movie) => {
+    const isSeries = isTvOrSeries(movie) || !!movie.isTv;
     setPrimeDetailMovie(movie);
-    setDetailTab('related');
+    setDetailSeason(movie.initialSeason || 1);
+    setDetailTab(isSeries ? 'episodes' : 'related');
     window.scrollTo({ top: 0, behavior: 'smooth' });
   };
 
@@ -752,9 +843,11 @@ export const PrimeVideoReplica: React.FC<PrimeVideoReplicaProps> = ({
                 </p>
               </div>
               <div className="border-l border-white/[0.08]">
-                <p className="text-[10px] text-white/45 font-medium">Duration</p>
+                <p className="text-[10px] text-white/45 font-medium">{detailIsTv ? 'Seasons' : 'Duration'}</p>
                 <p className="text-xs sm:text-sm font-bold text-white mt-0.5">
-                  {primeDetailMovie.isTv ? '48 min' : '128 min'}
+                  {detailIsTv
+                    ? `${detailSeasonsList.length} ${detailSeasonsList.length === 1 ? 'Season' : 'Seasons'}`
+                    : detailTmdbInfo?.runtimeFormatted || '128 min'}
                 </p>
               </div>
               <div className="border-l border-white/[0.08]">
@@ -788,11 +881,22 @@ export const PrimeVideoReplica: React.FC<PrimeVideoReplicaProps> = ({
             <div className="grid grid-cols-2 sm:flex sm:items-center gap-3 pt-1">
               <button
                 type="button"
-                onClick={() => onPlay(primeDetailMovie)}
+                onClick={() =>
+                  onPlay(
+                    detailIsTv
+                      ? {
+                          ...primeDetailMovie,
+                          isTv: true,
+                          initialSeason: detailSeason,
+                          initialEpisode: 1
+                        }
+                      : primeDetailMovie
+                  )
+                }
                 className="h-11 sm:px-10 rounded-lg bg-[#1a98ff] hover:bg-[#36a6ff] text-[#04101d] font-bold text-sm flex items-center justify-center gap-2 shadow-[0_8px_24px_rgba(26,152,255,0.35)] active:scale-[0.98] transition"
               >
                 <Play className="w-4 h-4 fill-current" />
-                <span>Play</span>
+                <span>{detailIsTv ? `Play S${detailSeason} E1` : 'Play'}</span>
               </button>
 
               <button
@@ -815,21 +919,40 @@ export const PrimeVideoReplica: React.FC<PrimeVideoReplicaProps> = ({
 
               <button
                 type="button"
-                onClick={() => onSelectMovie(primeDetailMovie)}
+                onClick={() =>
+                  onSelectMovie(
+                    detailIsTv
+                      ? { ...primeDetailMovie, isTv: true, initialSeason: detailSeason }
+                      : primeDetailMovie
+                  )
+                }
                 className="col-span-2 sm:col-span-1 h-10 sm:h-11 sm:px-5 rounded-lg bg-white/[0.06] hover:bg-white/[0.12] border border-white/10 text-white/85 text-xs font-semibold flex items-center justify-center gap-1.5 transition"
               >
                 <SlidersHorizontal className="w-3.5 h-3.5" />
-                <span>Servers & Episodes</span>
+                <span>Servers & Info</span>
               </button>
             </div>
 
-            {/* Related / More Information Tabs (Exact match to mockup!) */}
+            {/* Episodes / Related / More Information Tabs */}
             <div className="pt-3">
-              <div className="flex items-center gap-2 mb-4">
+              <div className="flex items-center gap-2 mb-4 overflow-x-auto no-scrollbar">
+                {detailIsTv && (
+                  <button
+                    type="button"
+                    onClick={() => setDetailTab('episodes')}
+                    className={`px-4 py-2 rounded-lg text-xs font-bold whitespace-nowrap transition ${
+                      detailTab === 'episodes'
+                        ? 'bg-[#121e33] text-white border border-[#1a98ff]/40'
+                        : 'text-white/55 hover:text-white'
+                    }`}
+                  >
+                    Episodes
+                  </button>
+                )}
                 <button
                   type="button"
                   onClick={() => setDetailTab('related')}
-                  className={`px-4 py-2 rounded-lg text-xs font-bold transition ${
+                  className={`px-4 py-2 rounded-lg text-xs font-bold whitespace-nowrap transition ${
                     detailTab === 'related'
                       ? 'bg-[#121e33] text-white border border-white/10'
                       : 'text-white/55 hover:text-white'
@@ -840,7 +963,7 @@ export const PrimeVideoReplica: React.FC<PrimeVideoReplicaProps> = ({
                 <button
                   type="button"
                   onClick={() => setDetailTab('info')}
-                  className={`px-4 py-2 rounded-lg text-xs font-bold transition ${
+                  className={`px-4 py-2 rounded-lg text-xs font-bold whitespace-nowrap transition ${
                     detailTab === 'info'
                       ? 'bg-[#121e33] text-white border border-white/10'
                       : 'text-white/55 hover:text-white'
@@ -850,7 +973,102 @@ export const PrimeVideoReplica: React.FC<PrimeVideoReplicaProps> = ({
                 </button>
               </div>
 
-              {detailTab === 'related' ? (
+              {detailTab === 'episodes' && detailIsTv ? (
+                <div className="space-y-4">
+                  {/* Prime Video Season Selector Header */}
+                  <div className="flex flex-wrap items-center justify-between gap-3">
+                    <div className="relative">
+                      <select
+                        aria-label="Select Season"
+                        value={detailSeason}
+                        onChange={(e) => setDetailSeason(Number(e.target.value))}
+                        className="appearance-none bg-[#0e1726] hover:bg-[#15233a] text-white text-xs sm:text-sm font-bold pl-3.5 pr-9 py-2 rounded-lg border border-[#1a98ff]/45 focus:outline-none focus:border-[#1a98ff] cursor-pointer transition shadow-md"
+                      >
+                        {detailSeasonsList.map((s) => (
+                          <option key={s.number} value={s.number} className="bg-[#0b121e] text-white">
+                            {s.name}{s.episodeCount ? ` (${s.episodeCount} Eps)` : ''}
+                          </option>
+                        ))}
+                      </select>
+                      <ChevronDown className="w-4 h-4 text-[#1a98ff] pointer-events-none absolute right-2.5 top-1/2 -translate-y-1/2" />
+                    </div>
+
+                    <span className="text-xs text-white/55 font-medium">
+                      {isLoadingDetailEpisodes ? 'Loading episodes...' : `${detailEpisodes.length} Episodes`}
+                    </span>
+                  </div>
+
+                  {/* Quick Season Pills */}
+                  {detailSeasonsList.length > 1 && (
+                    <div className="flex items-center gap-2 overflow-x-auto no-scrollbar pb-1">
+                      {detailSeasonsList.map((s) => (
+                        <button
+                          key={s.number}
+                          type="button"
+                          onClick={() => setDetailSeason(s.number)}
+                          className={`px-3.5 py-1.5 rounded-full text-xs font-bold whitespace-nowrap transition active:scale-95 ${
+                            detailSeason === s.number
+                              ? 'bg-[#1a98ff] text-[#04101d] shadow-md shadow-[#1a98ff]/30'
+                              : 'bg-[#0e1726] hover:bg-[#16233a] text-white/75 border border-white/10'
+                          }`}
+                        >
+                          Season {s.number}
+                        </button>
+                      ))}
+                    </div>
+                  )}
+
+                  {/* Prime Episodes List */}
+                  <div
+                    className={`grid grid-cols-1 sm:grid-cols-2 gap-3 transition-opacity duration-200 ${
+                      isLoadingDetailEpisodes ? 'opacity-60' : 'opacity-100'
+                    }`}
+                  >
+                    {detailEpisodes.map((ep) => (
+                      <div
+                        key={`${detailSeason}-${ep.number}`}
+                        onClick={() =>
+                          onPlay({
+                            ...primeDetailMovie,
+                            isTv: true,
+                            initialSeason: detailSeason,
+                            initialEpisode: ep.number
+                          })
+                        }
+                        className="flex p-3 rounded-xl bg-[#0e1726] hover:bg-[#15233a] border border-white/[0.08] hover:border-[#1a98ff]/40 transition cursor-pointer group"
+                      >
+                        <div className="relative w-28 sm:w-32 aspect-video rounded-lg overflow-hidden shrink-0 bg-black mr-3">
+                          <img
+                            src={
+                              ep.thumbnail ||
+                              primeDetailMovie.backdrop ||
+                              primeDetailMovie.thumbnail ||
+                              FALLBACK_BACKDROP
+                            }
+                            alt={ep.title}
+                            className="w-full h-full object-cover group-hover:scale-105 transition duration-300"
+                            loading="lazy"
+                          />
+                          <div className="absolute inset-0 bg-black/40 flex items-center justify-center opacity-0 group-hover:opacity-100 transition">
+                            <Play className="w-5 h-5 fill-white text-white" />
+                          </div>
+                          <span className="absolute bottom-1 right-1 bg-black/80 text-[10px] px-1.5 py-0.5 rounded text-white/85 font-mono">
+                            {ep.duration}
+                          </span>
+                        </div>
+                        <div className="min-w-0 flex-1">
+                          <h4 className="text-xs sm:text-sm font-bold text-white group-hover:text-[#1a98ff] transition truncate">
+                            S{detailSeason} E{ep.number} · {ep.title}
+                          </h4>
+                          <p className="text-[11px] text-white/60 line-clamp-2 mt-1 leading-relaxed">
+                            {ep.overview}
+                          </p>
+                        </div>
+                      </div>
+                    ))}
+                  </div>
+                </div>
+              ) : detailTab === 'related' ? (
                 <div className="-mx-4 sm:-mx-8">
                   {renderPrimeLandscapeRow('Other customers also viewed', relatedMovies)}
                 </div>
@@ -865,7 +1083,7 @@ export const PrimeVideoReplica: React.FC<PrimeVideoReplicaProps> = ({
                   <div className="bg-[#0e1726] border border-white/[0.08] rounded-xl p-3.5">
                     <p className="text-[11px] font-semibold text-white/45">Release</p>
                     <p className="text-xs font-medium text-white/90 mt-1">
-                      {primeDetailMovie.year || '2024'} · {primeDetailMovie.isTv ? 'TV Series' : 'Feature Film'}
+                      {primeDetailMovie.year || '2024'} · {detailIsTv ? 'TV Series' : 'Feature Film'}
                     </p>
                   </div>
                   <div className="bg-[#0e1726] border border-white/[0.08] rounded-xl p-3.5">

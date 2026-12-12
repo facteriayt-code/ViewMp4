@@ -1,12 +1,18 @@
-import React, { useState, useEffect, useRef } from 'react';
+import React, { useState, useEffect, useRef, useMemo } from 'react';
 import { 
   Play, Plus, Check, X, Star, Share2, 
-  Sparkles, Clock, Tv, ThumbsUp, Heart, CheckCircle2, Volume2, Film
+  Sparkles, Clock, Tv, ThumbsUp, Heart, CheckCircle2, Volume2, Film, ChevronDown
 } from 'lucide-react';
 import { Movie } from '../types.ts';
 import { PlatformId, PLATFORMS } from '../services/platformCatalog.ts';
 import { isTvOrSeries } from '../services/streamService.ts';
-import { fetchSeasonEpisodes, TvEpisode, getUniqueEpisodeThumbnail } from '../services/watchmodeService.ts';
+import {
+  fetchTmdbFullMovieDetails,
+  TmdbFullMovieDetails,
+  fetchSeasonEpisodes,
+  TvEpisode,
+  getUniqueEpisodeThumbnail
+} from '../services/watchmodeService.ts';
 import { isMovieSaved, isMovieLiked, toggleSaveMovie, toggleLikeMovie } from '../services/userLibraryService.ts';
 
 interface PlatformMovieDetailsModalProps {
@@ -32,14 +38,15 @@ export const PlatformMovieDetailsModal: React.FC<PlatformMovieDetailsModalProps>
   const scrollContainerRef = useRef<HTMLDivElement>(null);
   const isTv = isTvOrSeries(movie) || !!movie.isTv;
   const [selectedSeason, setSelectedSeason] = useState<number>(movie.initialSeason || 1);
+  const [details, setDetails] = useState<TmdbFullMovieDetails | null>(null);
   const [episodes, setEpisodes] = useState<TvEpisode[]>(() => {
     if (!isTv) return [];
     return Array.from({ length: 8 }, (_, i) => ({
       number: i + 1,
       title: `Episode ${i + 1}`,
       duration: `${45 + (i * 3) % 15}m`,
-      overview: `A high-stakes development unfolds as secrets come to light in season ${selectedSeason}, episode ${i + 1}.`,
-      thumbnail: getUniqueEpisodeThumbnail(movie.title, selectedSeason, i + 1)
+      overview: `A high-stakes development unfolds as secrets come to light in season ${movie.initialSeason || 1}, episode ${i + 1}.`,
+      thumbnail: getUniqueEpisodeThumbnail(movie.title, movie.initialSeason || 1, i + 1)
     }));
   });
   const [isLoadingEpisodes, setIsLoadingEpisodes] = useState(false);
@@ -71,28 +78,85 @@ export const PlatformMovieDetailsModal: React.FC<PlatformMovieDetailsModalProps>
     setIsLiked(newState);
   };
 
-  // Fetch verified TV episodes for this season with distinct thumbnails
+  // Reset season & fetch full TMDb details (including exact seasons list) when movie changes
   useEffect(() => {
-    if (!isTv) return;
-    let isCurrent = true;
-    setIsLoadingEpisodes(true);
-    fetchSeasonEpisodes(movie, selectedSeason).then(res => {
-      if (isCurrent) {
-        if (res.length > 0) {
-          setEpisodes(res);
-        }
-        setIsLoadingEpisodes(false);
-      }
-    });
-    return () => { isCurrent = false; };
-  }, [movie.id, isTv, selectedSeason]);
-
-  // Reset scroll on movie change
-  useEffect(() => {
+    setSelectedSeason(movie.initialSeason || 1);
+    setDetails(null);
     if (scrollContainerRef.current) {
       scrollContainerRef.current.scrollTop = 0;
     }
-  }, [movie.id]);
+
+    let isMounted = true;
+    fetchTmdbFullMovieDetails({ ...movie, isTv })
+      .then((data) => {
+        if (isMounted && data) {
+          setDetails(data);
+        }
+      })
+      .catch(() => {});
+
+    return () => {
+      isMounted = false;
+    };
+  }, [movie.id, isTv]);
+
+  // Normalized list of available seasons for TV series
+  const seasonsList = useMemo(() => {
+    if (!isTv) return [];
+    if (details?.seasons && details.seasons.length > 0) {
+      return details.seasons.map((s) => ({
+        number: s.season_number,
+        name: s.name || `Season ${s.season_number}`,
+        episodeCount: s.episode_count
+      }));
+    }
+    const fallbackCount = Math.max(selectedSeason, 4);
+    return Array.from({ length: fallbackCount }, (_, idx) => ({
+      number: idx + 1,
+      name: `Season ${idx + 1}`,
+      episodeCount: 8
+    }));
+  }, [isTv, details?.seasons, selectedSeason]);
+
+  const seasonsCount = seasonsList.length || 1;
+  const seasonLabelText = `${seasonsCount} ${seasonsCount === 1 ? 'Season' : 'Seasons'}`;
+
+  // Fetch verified TV episodes for the active season with distinct thumbnails
+  useEffect(() => {
+    if (!isTv) {
+      setEpisodes([]);
+      return;
+    }
+    let isCurrent = true;
+    setIsLoadingEpisodes(true);
+    fetchSeasonEpisodes({ ...movie, isTv: true }, selectedSeason)
+      .then((res) => {
+        if (isCurrent) {
+          if (res.length > 0) {
+            setEpisodes(res);
+          } else {
+            setEpisodes(
+              Array.from({ length: 8 }, (_, i) => ({
+                number: i + 1,
+                title: `Episode ${i + 1}`,
+                duration: `${45 + (i * 3) % 15}m`,
+                overview: `A high-stakes development unfolds as secrets come to light in season ${selectedSeason}, episode ${i + 1}.`,
+                thumbnail: getUniqueEpisodeThumbnail(movie.title, selectedSeason, i + 1)
+              }))
+            );
+          }
+          setIsLoadingEpisodes(false);
+        }
+      })
+      .catch(() => {
+        if (isCurrent) setIsLoadingEpisodes(false);
+      });
+    return () => { isCurrent = false; };
+  }, [movie.id, movie.title, isTv, selectedSeason]);
+
+  const handlePlayEpisode = (epNumber: number = 1) => {
+    onPlay({ ...movie, isTv }, selectedSeason, epNumber);
+  };
 
   // Handle ESC key and lock body scroll
   useEffect(() => {
@@ -181,11 +245,11 @@ export const PlatformMovieDetailsModal: React.FC<PlatformMovieDetailsModalProps>
                 <div className="flex flex-wrap items-center gap-2.5 sm:gap-3 pt-0.5">
                   <button
                     type="button"
-                    onClick={() => onPlay(movie, selectedSeason, 1)}
+                    onClick={() => handlePlayEpisode(1)}
                     className="px-5 sm:px-7 py-2 sm:py-2.5 bg-white hover:bg-gray-200 text-black font-black text-xs sm:text-sm rounded-md flex items-center transition active:scale-95 shadow-xl"
                   >
                     <Play className="w-4 h-4 fill-black mr-1.5" />
-                    <span>Play</span>
+                    <span>{isTv ? `Play S${selectedSeason} E1` : 'Play'}</span>
                   </button>
 
                   <button
@@ -241,7 +305,7 @@ export const PlatformMovieDetailsModal: React.FC<PlatformMovieDetailsModalProps>
                       {ratingText}
                     </span>
                     <span className="text-gray-400 font-normal">
-                      {isTv ? `${selectedSeason} Seasons` : '2h 14m'}
+                      {isTv ? seasonLabelText : (details?.runtimeFormatted || '2h 14m')}
                     </span>
                     <span className="border border-white/20 text-gray-300 px-1.5 py-0.5 text-[10px] rounded uppercase font-bold">
                       Ultra HD 4K
@@ -276,21 +340,60 @@ export const PlatformMovieDetailsModal: React.FC<PlatformMovieDetailsModalProps>
               {/* TV Episodes Section if Series */}
               {isTv && (
                 <div className="space-y-4 pt-4 border-t border-white/10">
-                  <div className="flex items-center justify-between">
-                    <h3 className="font-royal text-base sm:text-lg font-bold text-white uppercase tracking-wider flex items-center gap-2">
-                      <Tv className="w-4 h-4 text-red-500" />
-                      <span>Episodes (Season {selectedSeason})</span>
-                    </h3>
-                    <span className="text-xs text-gray-400 font-medium">
-                      {episodes.length} Episodes available
-                    </span>
+                  <div className="flex flex-wrap items-center justify-between gap-3">
+                    <div className="flex items-center gap-2.5">
+                      <h3 className="font-royal text-base sm:text-lg font-bold text-white uppercase tracking-wider flex items-center gap-2">
+                        <Tv className="w-4 h-4 text-red-500" />
+                        <span>Episodes</span>
+                      </h3>
+                      <span className="text-xs text-gray-400 font-medium">
+                        {isLoadingEpisodes ? 'Loading...' : `${episodes.length} Episodes`}
+                      </span>
+                    </div>
+
+                    {/* Netflix Season Dropdown */}
+                    <div className="relative">
+                      <select
+                        aria-label="Select Season"
+                        value={selectedSeason}
+                        onChange={(e) => setSelectedSeason(Number(e.target.value))}
+                        className="appearance-none bg-[#242424] hover:bg-[#2f2f2f] text-white text-xs sm:text-sm font-bold pl-3.5 pr-9 py-2 rounded-md border border-white/25 focus:outline-none focus:border-red-500 cursor-pointer transition shadow-md"
+                      >
+                        {seasonsList.map((s) => (
+                          <option key={s.number} value={s.number} className="bg-[#181818] text-white">
+                            {s.name}{s.episodeCount ? ` (${s.episodeCount} Eps)` : ''}
+                          </option>
+                        ))}
+                      </select>
+                      <ChevronDown className="w-4 h-4 text-white/80 pointer-events-none absolute right-2.5 top-1/2 -translate-y-1/2" />
+                    </div>
                   </div>
 
-                  <div className="space-y-2.5">
+                  {/* Quick Season Pills */}
+                  {seasonsList.length > 1 && (
+                    <div className="flex items-center gap-2 overflow-x-auto no-scrollbar pb-1">
+                      {seasonsList.map((s) => (
+                        <button
+                          key={s.number}
+                          type="button"
+                          onClick={() => setSelectedSeason(s.number)}
+                          className={`px-3 py-1 rounded-full text-xs font-bold whitespace-nowrap transition active:scale-95 ${
+                            selectedSeason === s.number
+                              ? 'bg-[#e50914] text-white shadow-md shadow-red-600/30'
+                              : 'bg-white/[0.07] hover:bg-white/[0.14] text-gray-300 border border-white/10'
+                          }`}
+                        >
+                          Season {s.number}
+                        </button>
+                      ))}
+                    </div>
+                  )}
+
+                  <div className={`space-y-2.5 transition-opacity duration-200 ${isLoadingEpisodes ? 'opacity-60' : 'opacity-100'}`}>
                     {episodes.map(ep => (
                       <div
-                        key={ep.number}
-                        onClick={() => onPlay(movie, selectedSeason, ep.number)}
+                        key={`${selectedSeason}-${ep.number}`}
+                        onClick={() => handlePlayEpisode(ep.number)}
                         className="flex flex-col sm:flex-row sm:items-center p-3 rounded-xl bg-white/[0.04] hover:bg-white/[0.08] border border-white/5 hover:border-white/15 transition cursor-pointer group"
                       >
                         <div className="flex items-center space-x-3 sm:space-x-4">
@@ -419,11 +522,11 @@ export const PlatformMovieDetailsModal: React.FC<PlatformMovieDetailsModalProps>
                 <div className="flex flex-wrap items-center gap-2.5 sm:gap-3 pt-0.5">
                   <button
                     type="button"
-                    onClick={() => onPlay(movie, selectedSeason, 1)}
+                    onClick={() => handlePlayEpisode(1)}
                     className="px-5 sm:px-7 py-2 sm:py-2.5 bg-[#00a8e1] hover:bg-[#0092c4] text-black font-black text-xs sm:text-sm rounded-md flex items-center transition active:scale-95 shadow-xl shadow-[#00a8e1]/30"
                   >
                     <Play className="w-4 h-4 fill-black mr-1.5" />
-                    <span>Watch with Prime</span>
+                    <span>{isTv ? `Watch S${selectedSeason} E1` : 'Watch with Prime'}</span>
                   </button>
 
                   <button
@@ -466,7 +569,7 @@ export const PlatformMovieDetailsModal: React.FC<PlatformMovieDetailsModalProps>
                 <span className="font-bold text-[#00a8e1]">{matchPercentage}% Match</span>
                 <span className="text-gray-400">{releaseYear}</span>
                 <span className="border border-gray-600 px-1.5 py-0.5 rounded text-[10px] font-bold text-gray-200">{ratingText}</span>
-                <span className="text-gray-400">{isTv ? `${selectedSeason} Seasons` : '2h 15m'}</span>
+                <span className="text-gray-400">{isTv ? seasonLabelText : (details?.runtimeFormatted || '2h 15m')}</span>
                 <span className="border border-[#00a8e1]/40 text-[#00a8e1] px-1.5 py-0.5 rounded text-[10px] font-bold">UHD</span>
                 <span className="border border-gray-700 px-1.5 py-0.5 rounded text-[10px] font-bold text-gray-300">HDR</span>
               </div>
@@ -478,19 +581,57 @@ export const PlatformMovieDetailsModal: React.FC<PlatformMovieDetailsModalProps>
               {/* TV Episodes with Prime Styling */}
               {isTv && (
                 <div className="space-y-4 pt-4 border-t border-white/10">
-                  <div className="flex items-center justify-between">
+                  <div className="flex flex-wrap items-center justify-between gap-3">
                     <h3 className="text-base sm:text-lg font-bold text-white flex items-center space-x-2">
                       <span className="text-[#00a8e1]">Season {selectedSeason}</span>
                       <span className="text-gray-500">•</span>
-                      <span className="text-xs text-gray-400 font-normal">{episodes.length} Episodes</span>
+                      <span className="text-xs text-gray-400 font-normal">
+                        {isLoadingEpisodes ? 'Loading...' : `${episodes.length} Episodes`}
+                      </span>
                     </h3>
+
+                    {/* Prime Season Dropdown */}
+                    <div className="relative">
+                      <select
+                        aria-label="Select Season"
+                        value={selectedSeason}
+                        onChange={(e) => setSelectedSeason(Number(e.target.value))}
+                        className="appearance-none bg-[#121c2d] hover:bg-[#19273f] text-white text-xs sm:text-sm font-bold pl-3.5 pr-9 py-2 rounded-lg border border-[#00a8e1]/40 focus:outline-none focus:border-[#00a8e1] cursor-pointer transition shadow-md"
+                      >
+                        {seasonsList.map((s) => (
+                          <option key={s.number} value={s.number} className="bg-[#0b121e] text-white">
+                            {s.name}{s.episodeCount ? ` (${s.episodeCount} Eps)` : ''}
+                          </option>
+                        ))}
+                      </select>
+                      <ChevronDown className="w-4 h-4 text-[#00a8e1] pointer-events-none absolute right-2.5 top-1/2 -translate-y-1/2" />
+                    </div>
                   </div>
 
-                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                  {seasonsList.length > 1 && (
+                    <div className="flex items-center gap-2 overflow-x-auto no-scrollbar pb-1">
+                      {seasonsList.map((s) => (
+                        <button
+                          key={s.number}
+                          type="button"
+                          onClick={() => setSelectedSeason(s.number)}
+                          className={`px-3 py-1 rounded-full text-xs font-bold whitespace-nowrap transition active:scale-95 ${
+                            selectedSeason === s.number
+                              ? 'bg-[#00a8e1] text-black shadow-md shadow-[#00a8e1]/30'
+                              : 'bg-[#121c2d] hover:bg-[#19273f] text-gray-300 border border-[#00a8e1]/20'
+                          }`}
+                        >
+                          Season {s.number}
+                        </button>
+                      ))}
+                    </div>
+                  )}
+
+                  <div className={`grid grid-cols-1 sm:grid-cols-2 gap-3 transition-opacity duration-200 ${isLoadingEpisodes ? 'opacity-60' : 'opacity-100'}`}>
                     {episodes.map(ep => (
                       <div
-                        key={ep.number}
-                        onClick={() => onPlay(movie, selectedSeason, ep.number)}
+                        key={`${selectedSeason}-${ep.number}`}
+                        onClick={() => handlePlayEpisode(ep.number)}
                         className="flex p-3 rounded-lg bg-[#121c2d] hover:bg-[#19273f] border border-[#00a8e1]/20 transition cursor-pointer group"
                       >
                         <div className="relative w-28 aspect-video rounded overflow-hidden shrink-0 bg-black mr-3">
@@ -551,7 +692,7 @@ export const PlatformMovieDetailsModal: React.FC<PlatformMovieDetailsModalProps>
               <div className="absolute inset-0 bg-gradient-to-r from-[#0f101e]/90 via-transparent to-transparent" />
 
               <div className="absolute top-3.5 left-4 sm:left-6 z-10 flex items-center space-x-1.5">
-                <span className="font-serif font-black tracking-widest text-cyan-400 text-xs sm:text-sm uppercase">Disney+ Original</span>
+                <span className="font-serif font-black tracking-widest text-cyan-400 text-xs sm:text-sm uppercase">JioHotstar Special</span>
               </div>
 
               <div className="absolute bottom-4 sm:bottom-6 left-4 sm:left-6 right-4 sm:right-6 space-y-2 sm:space-y-3 z-10">
@@ -562,11 +703,11 @@ export const PlatformMovieDetailsModal: React.FC<PlatformMovieDetailsModalProps>
                 <div className="flex flex-wrap items-center gap-2.5 sm:gap-3 pt-0.5">
                   <button
                     type="button"
-                    onClick={() => onPlay(movie, selectedSeason, 1)}
+                    onClick={() => handlePlayEpisode(1)}
                     className="px-6 sm:px-8 py-2 sm:py-2.5 bg-gradient-to-r from-[#0063e5] to-[#0483ee] hover:from-[#0483ee] hover:to-[#0063e5] text-white font-black text-xs sm:text-sm rounded-lg flex items-center transition active:scale-95 shadow-xl shadow-blue-600/30"
                   >
                     <Play className="w-4 h-4 fill-white mr-1.5" />
-                    <span>Watch Now</span>
+                    <span>{isTv ? `Watch S${selectedSeason} E1` : 'Watch Now'}</span>
                   </button>
 
                   <button
@@ -606,7 +747,7 @@ export const PlatformMovieDetailsModal: React.FC<PlatformMovieDetailsModalProps>
               <div className="flex flex-wrap items-center gap-2.5 text-xs text-gray-300">
                 <span className="border border-white/30 px-1.5 py-0.5 rounded text-[10px] font-bold">{ratingText}</span>
                 <span>{releaseYear}</span>
-                <span>{isTv ? `${selectedSeason} Seasons` : '2h 18m'}</span>
+                <span>{isTv ? seasonLabelText : (details?.runtimeFormatted || '2h 18m')}</span>
                 <span className="border border-cyan-400/40 text-cyan-300 px-1.5 py-0.5 rounded text-[10px] font-bold">IMAX Enhanced</span>
                 <span className="border border-white/20 px-1.5 py-0.5 rounded text-[10px] font-bold">Dolby Vision</span>
               </div>
@@ -617,12 +758,56 @@ export const PlatformMovieDetailsModal: React.FC<PlatformMovieDetailsModalProps>
 
               {isTv && (
                 <div className="space-y-4 pt-4 border-t border-white/10">
-                  <h3 className="text-base sm:text-lg font-bold text-white uppercase tracking-wider">Episodes</h3>
-                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                  <div className="flex flex-wrap items-center justify-between gap-3">
+                    <div className="flex items-center gap-2.5">
+                      <h3 className="text-base sm:text-lg font-bold text-white uppercase tracking-wider">Episodes</h3>
+                      <span className="text-xs text-gray-400 font-medium">
+                        {isLoadingEpisodes ? 'Loading...' : `${episodes.length} Episodes`}
+                      </span>
+                    </div>
+
+                    {/* JioHotstar Season Dropdown */}
+                    <div className="relative">
+                      <select
+                        aria-label="Select Season"
+                        value={selectedSeason}
+                        onChange={(e) => setSelectedSeason(Number(e.target.value))}
+                        className="appearance-none bg-[#17192d] hover:bg-[#1f223d] text-white text-xs sm:text-sm font-bold pl-3.5 pr-9 py-2 rounded-lg border border-blue-500/40 focus:outline-none focus:border-cyan-400 cursor-pointer transition shadow-md"
+                      >
+                        {seasonsList.map((s) => (
+                          <option key={s.number} value={s.number} className="bg-[#0f101e] text-white">
+                            {s.name}{s.episodeCount ? ` (${s.episodeCount} Eps)` : ''}
+                          </option>
+                        ))}
+                      </select>
+                      <ChevronDown className="w-4 h-4 text-cyan-400 pointer-events-none absolute right-2.5 top-1/2 -translate-y-1/2" />
+                    </div>
+                  </div>
+
+                  {seasonsList.length > 1 && (
+                    <div className="flex items-center gap-2 overflow-x-auto no-scrollbar pb-1">
+                      {seasonsList.map((s) => (
+                        <button
+                          key={s.number}
+                          type="button"
+                          onClick={() => setSelectedSeason(s.number)}
+                          className={`px-3.5 py-1.5 rounded-lg text-xs font-bold whitespace-nowrap transition active:scale-95 ${
+                            selectedSeason === s.number
+                              ? 'bg-gradient-to-r from-[#0063e5] to-[#0483ee] text-white shadow-md shadow-blue-600/30'
+                              : 'bg-white/[0.06] hover:bg-white/[0.12] text-gray-300 border border-white/10'
+                          }`}
+                        >
+                          Season {s.number}
+                        </button>
+                      ))}
+                    </div>
+                  )}
+
+                  <div className={`grid grid-cols-1 sm:grid-cols-2 gap-3 transition-opacity duration-200 ${isLoadingEpisodes ? 'opacity-60' : 'opacity-100'}`}>
                     {episodes.map(ep => (
                       <div
-                        key={ep.number}
-                        onClick={() => onPlay(movie, selectedSeason, ep.number)}
+                        key={`${selectedSeason}-${ep.number}`}
+                        onClick={() => handlePlayEpisode(ep.number)}
                         className="flex p-3 rounded-xl bg-white/[0.04] hover:bg-white/[0.08] border border-white/10 transition cursor-pointer group"
                       >
                         <div className="relative w-28 aspect-video rounded-lg overflow-hidden shrink-0 bg-zinc-900 mr-3">
@@ -713,11 +898,11 @@ export const PlatformMovieDetailsModal: React.FC<PlatformMovieDetailsModalProps>
               <div className="flex flex-wrap items-center gap-2.5 sm:gap-3 pt-0.5">
                 <button
                   type="button"
-                  onClick={() => onPlay(movie, selectedSeason, 1)}
+                  onClick={() => handlePlayEpisode(1)}
                   className={`px-6 sm:px-8 py-2 sm:py-2.5 font-black text-xs sm:text-sm rounded-full flex items-center transition active:scale-95 shadow-xl ${brandAccentBg}`}
                 >
                   <Play className="w-4 h-4 fill-current mr-1.5" />
-                  <span>Stream Now</span>
+                  <span>{isTv ? `Stream S${selectedSeason} E1` : 'Stream Now'}</span>
                 </button>
 
                 <button
@@ -758,7 +943,7 @@ export const PlatformMovieDetailsModal: React.FC<PlatformMovieDetailsModalProps>
             <div className="flex flex-wrap items-center gap-2.5 text-xs text-gray-300">
               <span className="border border-white/30 px-1.5 py-0.5 rounded text-[10px] font-bold">{ratingText}</span>
               <span>{releaseYear}</span>
-              <span>{isTv ? `${selectedSeason} Seasons` : '2h 15m'}</span>
+              <span>{isTv ? seasonLabelText : (details?.runtimeFormatted || '2h 15m')}</span>
               <span className="border border-white/20 px-1.5 py-0.5 rounded text-[10px] font-bold">4K Dolby Vision</span>
               <span className="border border-white/20 px-1.5 py-0.5 rounded text-[10px] font-bold">Dolby Atmos</span>
             </div>
@@ -769,12 +954,60 @@ export const PlatformMovieDetailsModal: React.FC<PlatformMovieDetailsModalProps>
 
             {isTv && (
               <div className="space-y-4 pt-4 border-t border-white/10">
-                <h3 className="text-base sm:text-lg font-bold text-white">Episodes</h3>
-                <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                <div className="flex flex-wrap items-center justify-between gap-3">
+                  <div className="flex items-center gap-2.5">
+                    <h3 className="text-base sm:text-lg font-bold text-white">Episodes</h3>
+                    <span className="text-xs text-gray-400 font-medium">
+                      {isLoadingEpisodes ? 'Loading...' : `${episodes.length} Episodes`}
+                    </span>
+                  </div>
+
+                  {/* Platform Season Dropdown */}
+                  <div className="relative">
+                    <select
+                      aria-label="Select Season"
+                      value={selectedSeason}
+                      onChange={(e) => setSelectedSeason(Number(e.target.value))}
+                      className="appearance-none bg-white/10 hover:bg-white/15 text-white text-xs sm:text-sm font-bold pl-3.5 pr-9 py-2 rounded-lg border border-white/20 focus:outline-none focus:border-white/50 cursor-pointer transition shadow-md"
+                    >
+                      {seasonsList.map((s) => (
+                        <option key={s.number} value={s.number} className="bg-[#161617] text-white">
+                          {s.name}{s.episodeCount ? ` (${s.episodeCount} Eps)` : ''}
+                        </option>
+                      ))}
+                    </select>
+                    <ChevronDown className="w-4 h-4 text-white/80 pointer-events-none absolute right-2.5 top-1/2 -translate-y-1/2" />
+                  </div>
+                </div>
+
+                {seasonsList.length > 1 && (
+                  <div className="flex items-center gap-2 overflow-x-auto no-scrollbar pb-1">
+                    {seasonsList.map((s) => (
+                      <button
+                        key={s.number}
+                        type="button"
+                        onClick={() => setSelectedSeason(s.number)}
+                        className={`px-3.5 py-1 rounded-full text-xs font-bold whitespace-nowrap transition active:scale-95 ${
+                          selectedSeason === s.number
+                            ? isHulu
+                              ? 'bg-[#1ce783] text-black shadow-md'
+                              : isMax
+                                ? 'bg-purple-600 text-white shadow-md'
+                                : 'bg-white text-black shadow-md'
+                            : 'bg-white/[0.07] hover:bg-white/[0.14] text-gray-300 border border-white/10'
+                        }`}
+                      >
+                        Season {s.number}
+                      </button>
+                    ))}
+                  </div>
+                )}
+
+                <div className={`grid grid-cols-1 sm:grid-cols-2 gap-3 transition-opacity duration-200 ${isLoadingEpisodes ? 'opacity-60' : 'opacity-100'}`}>
                   {episodes.map(ep => (
                     <div
-                      key={ep.number}
-                      onClick={() => onPlay(movie, selectedSeason, ep.number)}
+                      key={`${selectedSeason}-${ep.number}`}
+                      onClick={() => handlePlayEpisode(ep.number)}
                       className="flex items-center p-3 rounded-xl bg-white/[0.04] hover:bg-white/[0.1] border border-white/10 transition cursor-pointer group"
                     >
                       <div className="relative w-28 aspect-video rounded-lg overflow-hidden shrink-0 bg-zinc-900 mr-3">

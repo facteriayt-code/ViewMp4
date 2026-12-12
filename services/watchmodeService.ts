@@ -549,38 +549,55 @@ export const fetchTmdbFullMovieDetails = async (movie: Movie): Promise<TmdbFullM
 
   try {
     const isTv = !!movie.isTv || movie.genre?.toLowerCase().includes('series') || movie.genre?.toLowerCase().includes('tv');
-    let tmdbId: number | null = movie.watchmodeId || null;
+    let tmdbId: number | null = movie.tmdbId || movie.watchmodeId || null;
 
     if (!tmdbId && movie.id) {
-      const match = movie.id.match(/(?:tmdb_|top10-\w+-\d+-|movie-)(\d+)/);
+      const match = movie.id.match(/(?:tmdb_(?:tv_|movie_)?|top10-\w+-\d+-|movie-)(\d+)/);
       if (match && match[1]) {
         tmdbId = parseInt(match[1], 10);
       }
     }
 
-    // If still no numeric TMDb ID, search by title
-    if (!tmdbId && movie.title) {
+    const searchTmdbIdByTitle = async (): Promise<number | null> => {
+      if (!movie.title) return null;
       const q = encodeURIComponent(movie.title.trim());
-      const endpoint = isTv ? 'search/tv' : 'search/movie';
-      const searchRes = await fetch(`${TMDB_BASE_URL}/${endpoint}?api_key=${TMDB_CLIENT_KEY}&query=${q}&include_adult=false`);
+      const searchEndpoint = isTv ? 'search/tv' : 'search/movie';
+      const searchRes = await fetch(`${TMDB_BASE_URL}/${searchEndpoint}?api_key=${TMDB_CLIENT_KEY}&query=${q}&include_adult=false`);
       if (searchRes.ok) {
         const searchData = await searchRes.json().catch(() => ({}));
         if (searchData.results && searchData.results[0]?.id) {
-          tmdbId = searchData.results[0].id;
+          return searchData.results[0].id;
         }
       }
+      return null;
+    };
+
+    // If still no numeric TMDb ID, search by title
+    if (!tmdbId) {
+      tmdbId = await searchTmdbIdByTitle();
     }
 
     if (!tmdbId) {
       return null;
     }
 
-    const endpoint = isTv ? `tv/${tmdbId}` : `movie/${tmdbId}`;
     const appendParam = isTv 
       ? 'credits,videos,images,recommendations,content_ratings'
       : 'credits,videos,images,recommendations,release_dates';
 
-    const res = await fetch(`${TMDB_BASE_URL}/${endpoint}?api_key=${TMDB_CLIENT_KEY}&append_to_response=${appendParam}`);
+    let endpoint = isTv ? `tv/${tmdbId}` : `movie/${tmdbId}`;
+    let res = await fetch(`${TMDB_BASE_URL}/${endpoint}?api_key=${TMDB_CLIENT_KEY}&append_to_response=${appendParam}`);
+
+    // Fallback to title search if direct ID lookup returned 404 (e.g. non-TMDb numeric ID)
+    if (!res.ok && movie.title) {
+      const searchedId = await searchTmdbIdByTitle();
+      if (searchedId && searchedId !== tmdbId) {
+        tmdbId = searchedId;
+        endpoint = isTv ? `tv/${tmdbId}` : `movie/${tmdbId}`;
+        res = await fetch(`${TMDB_BASE_URL}/${endpoint}?api_key=${TMDB_CLIENT_KEY}&append_to_response=${appendParam}`);
+      }
+    }
+
     if (!res.ok) return null;
 
     const data = await res.json();
