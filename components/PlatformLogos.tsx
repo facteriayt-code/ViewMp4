@@ -132,11 +132,45 @@ export const SonyLivLogo: React.FC<LogoProps> = ({ className = 'h-7' }) => (
   </div>
 );
 
+export const Zee5RingMark: React.FC<{ className?: string }> = ({ className = 'w-9 h-9' }) => (
+  <svg viewBox="0 0 44 44" fill="none" xmlns="http://www.w3.org/2000/svg" className={className} aria-label="ZEE5">
+    <defs>
+      <linearGradient id="zee5Arc1" x1="4" y1="6" x2="38" y2="38" gradientUnits="userSpaceOnUse">
+        <stop offset="0%" stopColor="#00E5A0" />
+        <stop offset="32%" stopColor="#FFD60A" />
+        <stop offset="65%" stopColor="#FF4D6D" />
+        <stop offset="100%" stopColor="#8230C6" />
+      </linearGradient>
+    </defs>
+    <circle cx="22" cy="22" r="19" fill="#0F0617" />
+    <circle
+      cx="22"
+      cy="22"
+      r="17.5"
+      stroke="url(#zee5Arc1)"
+      strokeWidth="3.2"
+      strokeDasharray="94 18"
+      strokeLinecap="round"
+    />
+    <circle cx="22" cy="22" r="14" stroke="#8230C6" strokeOpacity="0.45" strokeWidth="1" />
+    <text
+      x="22"
+      y="25.8"
+      textAnchor="middle"
+      fill="#FFFFFF"
+      fontSize="10.5"
+      fontWeight="900"
+      letterSpacing="0.4"
+      fontFamily="system-ui, -apple-system, sans-serif"
+    >
+      ZEE5
+    </text>
+  </svg>
+);
+
 export const Zee5Logo: React.FC<LogoProps> = ({ className = 'h-7' }) => (
-  <div className={`flex items-center gap-1.5 select-none ${className}`}>
-    <span className="w-6 h-6 rounded-full border-2 border-[#a855f7] bg-gradient-to-br from-[#8230C6] to-[#1a0b2e] flex items-center justify-center text-[10px] font-black text-white shrink-0">
-      Z5
-    </span>
+  <div className={`flex items-center gap-2 select-none ${className}`}>
+    <Zee5RingMark className="w-7 h-7 sm:w-8 sm:h-8 shrink-0" />
     <span className="font-black text-white text-base sm:text-lg tracking-wider whitespace-nowrap">
       ZEE5
     </span>
