@@ -26,6 +26,7 @@ import {
 } from './PlatformLogos.tsx';
 import {
   getPlatformTop10,
+  initTop10AutoRefresh,
   NETFLIX_TUDUM_SNAPSHOT,
   Top10PlatformData
 } from '../services/top10Service.ts';
@@ -182,14 +183,20 @@ export const NetflixReplica: React.FC<NetflixReplicaProps> = ({
     return () => window.removeEventListener('gemini_saved_movies_updated', syncSaved);
   }, []);
 
-  // Fetch live Netflix Tudum Top 10
+  // Fetch & auto-refresh live Netflix Tudum Top 10
   useEffect(() => {
     let active = true;
     getPlatformTop10('netflix').then((data) => {
       if (active) setTop10Data(data);
     });
+    const cleanup = initTop10AutoRefresh((platform, data) => {
+      if (active && platform === 'netflix' && data.movies.length > 0) {
+        setTop10Data(data);
+      }
+    });
     return () => {
       active = false;
+      cleanup();
     };
   }, []);
 

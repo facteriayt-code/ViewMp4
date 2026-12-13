@@ -63,7 +63,12 @@ const App: React.FC = () => {
   const [isOnline, setIsOnline] = useState(true);
   const [netflixTop10, setNetflixTop10] = useState<Movie[]>(() => getInitialPlatformTop10('netflix'));
   const [primeTop10, setPrimeTop10] = useState<Movie[]>(() => getInitialPlatformTop10('prime'));
-  const [syncingTop10, setSyncingTop10] = useState<{ netflix: boolean; prime: boolean }>({ netflix: false, prime: false });
+  const [hotstarTop10, setHotstarTop10] = useState<Movie[]>(() => getInitialPlatformTop10('hotstar'));
+  const [syncingTop10, setSyncingTop10] = useState<{ netflix: boolean; prime: boolean; hotstar: boolean }>({
+    netflix: false,
+    prime: false,
+    hotstar: false
+  });
   const [indianBlockbusters, setIndianBlockbusters] = useState<Movie[]>(() => getCachedIndianBlockbusters());
   const [showRandomModal, setShowRandomModal] = useState(false);
   const [showRecommendationsModal, setShowRecommendationsModal] = useState(false);
@@ -109,7 +114,7 @@ const App: React.FC = () => {
     return () => { isMounted = false; };
   }, []);
 
-  // Load and subscribe to 24-hour automatic refresh for Netflix and Prime Top 10
+  // Load and subscribe to automatic live refresh for Netflix, Prime Video, and JioHotstar Top 10
   useEffect(() => {
     let isMounted = true;
     getPlatformTop10('netflix').then(data => {
@@ -118,11 +123,15 @@ const App: React.FC = () => {
     getPlatformTop10('prime').then(data => {
       if (isMounted && data.movies.length > 0) setPrimeTop10(data.movies);
     });
+    getPlatformTop10('hotstar').then(data => {
+      if (isMounted && data.movies.length > 0) setHotstarTop10(data.movies);
+    });
 
     const cleanup = initTop10AutoRefresh((platform, data) => {
       if (!isMounted) return;
       if (platform === 'netflix' && data.movies.length > 0) setNetflixTop10(data.movies);
       if (platform === 'prime' && data.movies.length > 0) setPrimeTop10(data.movies);
+      if (platform === 'hotstar' && data.movies.length > 0) setHotstarTop10(data.movies);
     });
 
     return () => {
@@ -131,13 +140,14 @@ const App: React.FC = () => {
     };
   }, []);
 
-  const handleSyncTop10 = async (platform: 'netflix' | 'prime') => {
+  const handleSyncTop10 = async (platform: 'netflix' | 'prime' | 'hotstar') => {
     setSyncingTop10(prev => ({ ...prev, [platform]: true }));
     try {
       const fresh = await syncPlatformTop10(platform);
       if (fresh.movies.length > 0) {
         if (platform === 'netflix') setNetflixTop10(fresh.movies);
         if (platform === 'prime') setPrimeTop10(fresh.movies);
+        if (platform === 'hotstar') setHotstarTop10(fresh.movies);
       }
     } finally {
       setSyncingTop10(prev => ({ ...prev, [platform]: false }));
@@ -421,7 +431,8 @@ const App: React.FC = () => {
           movies.find(m => m.id === videoId) ||
           indianBlockbusters.find(m => m.id === videoId) ||
           netflixTop10.find(m => m.id === videoId) ||
-          primeTop10.find(m => m.id === videoId);
+          primeTop10.find(m => m.id === videoId) ||
+          hotstarTop10.find(m => m.id === videoId);
         if (target) {
           const autoplay = params.get('autoplay') !== 'false';
           if (autoplay) {
@@ -957,6 +968,20 @@ const App: React.FC = () => {
                     sourceUrl="https://flixpatrol.com/top10/amazon-prime/india/"
                     onSync={() => handleSyncTop10('prime')}
                     isSyncing={syncingTop10.prime}
+                  />
+                )}
+
+                {/* Top 10 on JioHotstar */}
+                {hotstarTop10.length > 0 && (
+                  <MovieRow 
+                    title="Top 10 on JioHotstar" 
+                    movies={hotstarTop10} 
+                    onMovieClick={handleSelectMovie} 
+                    onPlay={handlePlay} 
+                    isTop10={true}
+                    sourceUrl="https://www.hotstar.com/in/home"
+                    onSync={() => handleSyncTop10('hotstar')}
+                    isSyncing={syncingTop10.hotstar}
                   />
                 )}
 

@@ -7,6 +7,10 @@
     {
       "source": "/api/ghuri/:action",
       "destination": "/api/ghuri?action=:action"
+    },
+    {
+      "source": "/api/top10/:platform",
+      "destination": "/api/top10?platform=:platform"
     }
   ]
 }

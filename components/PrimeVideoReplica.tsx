@@ -24,6 +24,7 @@ import { Movie, ContinueWatchingItem } from '../types.ts';
 import { PlatformId, isMovieOnPlatform } from '../services/platformCatalog.ts';
 import {
   getPlatformTop10,
+  initTop10AutoRefresh,
   PRIME_FLIXPATROL_SNAPSHOT,
   Top10PlatformData
 } from '../services/top10Service.ts';
@@ -245,8 +246,14 @@ export const PrimeVideoReplica: React.FC<PrimeVideoReplicaProps> = ({
     getPlatformTop10('prime').then((data) => {
       if (active) setTop10Data(data);
     });
+    const cleanup = initTop10AutoRefresh((platform, data) => {
+      if (active && platform === 'prime' && data.movies.length > 0) {
+        setTop10Data(data);
+      }
+    });
     return () => {
       active = false;
+      cleanup();
     };
   }, []);
 

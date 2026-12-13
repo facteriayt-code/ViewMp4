@@ -18,7 +18,8 @@ import {
   ArrowLeft,
   TrendingUp,
   ExternalLink,
-  Bookmark
+  Bookmark,
+  RefreshCw
 } from 'lucide-react';
 import { Movie, ContinueWatchingItem } from '../types.ts';
 import { PlatformId, isMovieOnPlatform } from '../services/platformCatalog.ts';
@@ -34,6 +35,12 @@ import {
   CURATED_INDIAN_BLOCKBUSTERS,
   getCachedIndianBlockbusters
 } from '../services/indianMoviesService.ts';
+import {
+  getPlatformTop10,
+  getInitialPlatformTop10,
+  initTop10AutoRefresh,
+  syncPlatformTop10
+} from '../services/top10Service.ts';
 import {
   getContinueWatchingList,
   removeContinueWatching,
@@ -142,6 +149,10 @@ export const JioHotstarReplica: React.FC<JioHotstarReplicaProps> = ({
   const [continueWatchingItems, setContinueWatchingItems] = useState<ContinueWatchingItem[]>(() =>
     getContinueWatchingList()
   );
+  const [liveHotstarTop10, setLiveHotstarTop10] = useState<Movie[]>(() =>
+    getInitialPlatformTop10('hotstar')
+  );
+  const [isSyncingTop10, setIsSyncingTop10] = useState(false);
 
   // Search state
   const [searchQuery, setSearchQuery] = useState('');
@@ -159,6 +170,32 @@ export const JioHotstarReplica: React.FC<JioHotstarReplicaProps> = ({
 
   const searchSeqRef = useRef(0);
   const heroTouchStartX = useRef<number | null>(null);
+
+  useEffect(() => {
+    let active = true;
+    getPlatformTop10('hotstar').then((data) => {
+      if (active && data.movies.length > 0) setLiveHotstarTop10(data.movies);
+    });
+    const cleanup = initTop10AutoRefresh((platform, data) => {
+      if (active && platform === 'hotstar' && data.movies.length > 0) {
+        setLiveHotstarTop10(data.movies);
+      }
+    });
+    return () => {
+      active = false;
+      cleanup();
+    };
+  }, []);
+
+  const handleSyncHotstarTop10 = async () => {
+    setIsSyncingTop10(true);
+    try {
+      const fresh = await syncPlatformTop10('hotstar');
+      if (fresh.movies.length > 0) setLiveHotstarTop10(fresh.movies);
+    } finally {
+      setIsSyncingTop10(false);
+    }
+  };
 
   useEffect(() => {
     const syncSaved = () => setSavedIds(getSavedMovieIdSet());
@@ -274,25 +311,27 @@ export const JioHotstarReplica: React.FC<JioHotstarReplicaProps> = ({
     return filteredPool.slice(0, 14);
   }, [filteredPool]);
 
-  // Top 10 in India Today — dynamically shifts by language pill (Hindi, Malayalam, Telugu, English, Tamil)
+  // Top 10 in India Today — live from https://www.hotstar.com/in/home with auto-refresh & language filter
   const top10ByLanguage = useMemo(() => {
-    const langOffset: Record<Top10Language, number> = {
-      Hindi: 0,
-      Malayalam: 4,
-      Telugu: 2,
-      English: 8,
-      Tamil: 6
-    };
+    const liveList = liveHotstarTop10.length > 0 ? liveHotstarTop10 : jioBasePool.slice(0, 10);
+    if (top10Lang === 'Hindi') {
+      return liveList.slice(0, 10);
+    }
+    const matchingLang = liveList.filter((m) => {
+      const langs: string[] = Array.isArray((m as any).languages) ? (m as any).languages : [];
+      return langs.some((l) => l.toLowerCase().includes(top10Lang.toLowerCase()));
+    });
+    if (matchingLang.length > 0) {
+      return dedupeMovies([...matchingLang, ...liveList]).slice(0, 10);
+    }
     if (top10Lang === 'English') {
       const eng = movies.filter(
-        (m) => !/rrr|bahubali|kgf|kalki|pushpa|jawan|chhaava/i.test(m.title)
+        (m) => !/rrr|bahubali|kgf|kalki|pushpa|jawan|chhaava|bigg boss|mookuthi/i.test(m.title)
       );
-      return dedupeMovies([...eng, ...jioBasePool]).slice(0, 10);
+      return dedupeMovies([...liveList.filter((m) => /english/i.test(`${m.genre}`)), ...eng, ...liveList]).slice(0, 10);
     }
-    const start = langOffset[top10Lang] || 0;
-    const rotated = [...jioBasePool.slice(start), ...jioBasePool.slice(0, start)];
-    return rotated.slice(0, 10);
-  }, [top10Lang, jioBasePool, movies]);
+    return liveList.slice(0, 10);
+  }, [top10Lang, liveHotstarTop10, jioBasePool, movies]);
 
   // Featured horizontal 24 HRS Channel / Spotlight Promo Banner
   const promoBannerMovie = useMemo(() => {
@@ -705,11 +744,23 @@ export const JioHotstarReplica: React.FC<JioHotstarReplicaProps> = ({
               </div>
             </section>
 
-            {/* Top 10 in India Today with Language Filter Pills & Solid White Bold Numbers (Exact match to Screenshot 2!) */}
+            {/* Top 10 in India Today — Live from https://www.hotstar.com/in/home */}
             <section className="space-y-3.5">
-              <h2 className="px-4 sm:px-8 md:px-12 text-lg sm:text-xl font-bold text-white">
-                Top 10 in India Today
-              </h2>
+              <div className="px-4 sm:px-8 md:px-12 flex items-center justify-between gap-3">
+                <h2 className="text-lg sm:text-xl font-bold text-white">
+                  Top 10 in India Today
+                </h2>
+                <button
+                  type="button"
+                  onClick={handleSyncHotstarTop10}
+                  disabled={isSyncingTop10}
+                  className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-white/[0.06] hover:bg-white/[0.12] border border-white/10 text-xs font-medium text-white/80 hover:text-white transition disabled:opacity-60"
+                  title="Refresh live Top 10 from JioHotstar"
+                >
+                  <RefreshCw className={`w-3.5 h-3.5 ${isSyncingTop10 ? 'animate-spin' : ''}`} />
+                  <span>{isSyncingTop10 ? 'Syncing' : 'Refresh'}</span>
+                </button>
+              </div>
 
               {/* Language Tabs: Hindi | Malayalam | Telugu | English | Tamil */}
               <div className="flex items-center gap-2 overflow-x-auto px-4 sm:px-8 md:px-12 no-scrollbar">

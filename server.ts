@@ -827,7 +827,7 @@ Recommend exactly ONE great movie they would love. Provide response in format:
   });
 
   // --- Automated Dynamic Top 10 Endpoints for Netflix & Prime Video India ---
-  const TWENTY_FOUR_HOURS = 2 * 60 * 60 * 1000; // Refreshes automatically every 2 hours
+  const TOP10_REFRESH_INTERVAL_MS = 30 * 60 * 1000; // Refreshes automatically every 30 minutes
   interface Top10CacheEntry {
     lastUpdated: number;
     nextRefreshAt: number;
@@ -862,8 +862,19 @@ Recommend exactly ONE great movie they would love. Provide response in format:
     { rank: 10, title: "The Dark Heaven", isTv: false, poster: "https://image.tmdb.org/t/p/w780/xFr0Q7j2JmOwBJnvImIgTAWBk4U.jpg", backdrop: "https://image.tmdb.org/t/p/w1280/xFr0Q7j2JmOwBJnvImIgTAWBk4U.jpg" }
   ];
 
-  async function enrichTop10Item(title: string, rank: number, platform: string, isTvHint?: boolean, posterOverride?: string, weeksInTop10?: number, backdropOverride?: string, tmdbIdHint?: number | string | null) {
-    const clean = title.replace(/&amp;/g, "&").replace(/<[^>]+>/g, "").trim();
+  async function enrichTop10Item(
+    title: string,
+    rank: number,
+    platform: string,
+    isTvHint?: boolean,
+    posterOverride?: string,
+    weeksInTop10?: number,
+    backdropOverride?: string,
+    tmdbIdHint?: number | string | null,
+    extra?: { description?: string; year?: number; genre?: string; languages?: string[] }
+  ) {
+    const clean = title.replace(/&amp;/g, "&").replace(/&#x27;/g, "'").replace(/&quot;/g, '"').replace(/<[^>]+>/g, "").trim();
+    const displayName = platform === "netflix" ? "Netflix" : platform === "prime" ? "Prime Video" : "JioHotstar";
     const searchType = isTvHint ? "tv" : "multi";
     try {
       let hit: any = null;
@@ -883,6 +894,14 @@ Recommend exactly ONE great movie they would love. Provide response in format:
         const res = await fetch(url);
         const data: any = await res.json();
         hit = data.results?.[0];
+        if (!hit && /[:\-–]/.test(clean)) {
+          const baseTitle = clean.split(/[:\-–]/)[0].trim();
+          if (baseTitle.length >= 3) {
+            const retryRes = await fetch(`${TMDB_BASE_URL}/search/${searchType}?api_key=${TMDB_API_KEY}&query=${encodeURIComponent(baseTitle)}`);
+            const retryData: any = await retryRes.json();
+            hit = retryData.results?.[0];
+          }
+        }
         if (!hit && searchType === "tv") {
           const res2 = await fetch(`${TMDB_BASE_URL}/search/multi?api_key=${TMDB_API_KEY}&query=${encodeURIComponent(clean)}`);
           const data2: any = await res2.json();
@@ -890,20 +909,23 @@ Recommend exactly ONE great movie they would love. Provide response in format:
         }
       }
       if (hit) {
-        const isTv = hit.media_type === "tv" || Boolean(isTvHint);
+        const isTv = isTvHint !== undefined ? Boolean(isTvHint) : hit.media_type === "tv";
         const resolvedThumb = (posterOverride && posterOverride.startsWith("http")) 
           ? posterOverride 
           : (hit.poster_path ? `${TMDB_IMG_POSTER}${hit.poster_path}` : "https://images.unsplash.com/photo-1594909122845-11baa439b7bf?q=80&w=2070&auto=format&fit=crop");
+        const resolvedBackdrop = (backdropOverride && backdropOverride.startsWith("http"))
+          ? backdropOverride
+          : (hit.backdrop_path ? `${TMDB_IMG_BACKDROP}${hit.backdrop_path}` : resolvedThumb);
         return {
           id: `${platform}-top10-${rank}-${hit.id}`,
           rank,
-          title: hit.title || hit.name || clean,
-          description: hit.overview || `Rank #${rank} in Top 10 on ${platform === "netflix" ? "Netflix" : "Prime Video"} India today.`,
+          title: platform === "hotstar" ? clean : (hit.title || hit.name || clean),
+          description: extra?.description || hit.overview || `Rank #${rank} in Top 10 on ${displayName} India today.`,
           thumbnail: resolvedThumb,
           poster: resolvedThumb,
-          backdrop: hit.backdrop_path ? `${TMDB_IMG_BACKDROP}${hit.backdrop_path}` : (backdropOverride || resolvedThumb),
-          genre: isTv ? "TV Series" : "Feature Film",
-          year: parseInt((hit.release_date || hit.first_air_date || "2026").slice(0, 4), 10) || 2026,
+          backdrop: resolvedBackdrop,
+          genre: extra?.genre || (isTv ? "TV Series" : "Feature Film"),
+          year: extra?.year || parseInt((hit.release_date || hit.first_air_date || "2026").slice(0, 4), 10) || 2026,
           rating: hit.adult ? "18+" : "PG-13",
           views: 3500000 - rank * 150000,
           userRating: hit.vote_average ? Math.round(hit.vote_average * 10) / 10 : 8.0,
@@ -912,6 +934,7 @@ Recommend exactly ONE great movie they would love. Provide response in format:
           watchmodeId: hit.id,
           isTv,
           weeksInTop10: weeksInTop10 || undefined,
+          languages: extra?.languages && extra.languages.length > 0 ? extra.languages : undefined,
           videoUrl: "https://commondatastorage.googleapis.com/gtv-videos-bucket/sample/BigBuckBunny.mp4"
         };
       }
@@ -925,16 +948,19 @@ Recommend exactly ONE great movie they would love. Provide response in format:
       id: `${platform}-top10-${rank}`,
       rank,
       title: clean,
-      description: `Rank #${rank} in Top 10 on ${platform === "netflix" ? "Netflix" : "Prime Video"} India today.`,
+      description: extra?.description || `Rank #${rank} in Top 10 on ${displayName} India today.`,
       thumbnail: fallbackThumb,
       poster: fallbackThumb,
       backdrop: backdropOverride || fallbackThumb,
-      genre: isTvHint ? "TV Series" : "Movie",
-      year: 2026,
+      genre: extra?.genre || (isTvHint ? "TV Series" : "Movie"),
+      year: extra?.year || 2026,
       rating: "PG-13",
       views: 3500000 - rank * 150000,
+      userRating: 7.8,
+      criticScore: 78,
       isTv: Boolean(isTvHint),
       weeksInTop10: weeksInTop10 || undefined,
+      languages: extra?.languages && extra.languages.length > 0 ? extra.languages : undefined,
       videoUrl: "https://commondatastorage.googleapis.com/gtv-videos-bucket/sample/BigBuckBunny.mp4"
     };
   }
@@ -1098,21 +1124,225 @@ Recommend exactly ONE great movie they would love. Provide response in format:
     return Promise.all(DEFAULT_PRIME_TITLES.map(p => enrichTop10Item(p.title, p.rank, "prime", (p as any).isTv, p.poster, undefined, p.backdrop)));
   }
 
-  async function getOrRefreshTop10(platform: 'netflix' | 'prime', forceRefresh: boolean = false) {
+  async function scrapeHotstarTop10(): Promise<any[]> {
+    const HOTSTAR_IMG_POSTER = "https://img10.hotstar.com/image/upload/f_auto,q_90,w_768/";
+    const HOTSTAR_IMG_BACKDROP = "https://img10.hotstar.com/image/upload/f_auto,q_90,w_1280/";
+
+    // 1. Primary: Live scrape from https://www.hotstar.com/in/home (__NEXT_DATA__ Top 10 tray)
+    try {
+      console.log("[Top10] Fetching live JioHotstar Top 10 from https://www.hotstar.com/in/home...");
+      const resp = await fetch("https://www.hotstar.com/in/home", {
+        headers: {
+          "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0.0.0 Safari/537.36",
+          "Accept": "text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8",
+          "Accept-Language": "en-IN,en;q=0.9",
+          "Cache-Control": "no-cache"
+        }
+      });
+      if (resp.ok) {
+        const html = await resp.text();
+        const match = html.match(/<script id="__NEXT_DATA__"[^>]*>([\s\S]*?)<\/script>/);
+        if (match && match[1]) {
+          const nextData = JSON.parse(match[1]);
+          let trayItems: any[] = [];
+          const findTray = (obj: any) => {
+            if (!obj || typeof obj !== "object" || trayItems.length >= 10) return;
+            if (Array.isArray(obj)) { obj.forEach(findTray); return; }
+            if (obj.header && Array.isArray(obj.items) && obj.items.length >= 5) {
+              if (JSON.stringify(obj.header).toLowerCase().includes("top 10")) {
+                trayItems = obj.items;
+                return;
+              }
+            }
+            Object.values(obj).forEach(findTray);
+          };
+          findTray(nextData);
+
+          if (trayItems.length >= 6) {
+            const parsed = trayItems.slice(0, 10).map((rawItem: any) => {
+              const d = rawItem?.vertical_content_poster?.data || rawItem?.horizontal_content_card?.data || rawItem;
+              const info = d?.expanded_content_poster?.content_info || {};
+              const title = String(info?.title || d?.image?.alt || "").trim();
+              const imgSrc = d?.image?.src ? String(d.image.src).replace(/^\/+/, "") : "";
+              const expandedSrc = d?.expanded_content_poster?.image?.src
+                ? String(d.expanded_content_poster.image.src).replace(/^\/+/, "")
+                : "";
+              const poster = imgSrc ? (imgSrc.startsWith("http") ? imgSrc : `${HOTSTAR_IMG_POSTER}${imgSrc}`) : undefined;
+              const backdrop = expandedSrc ? (expandedSrc.startsWith("http") ? expandedSrc : `${HOTSTAR_IMG_BACKDROP}${expandedSrc}`) : poster;
+              const actionJson = JSON.stringify(d?.actions || info?.primary_cta || "").toLowerCase();
+              const isTv = actionJson.includes("/shows/") || actionJson.includes("content_type%3dshow") || actionJson.includes("content_type=show");
+              const tags: string[] = Array.isArray(info?.tags) ? info.tags.map((t: any) => String(t?.value || "").trim()).filter(Boolean) : [];
+              const yearTag = tags.find(t => /^(19|20)\d{2}$/.test(t));
+              const genreTag = tags.find(t => !/^(19|20)\d{2}$/.test(t) && !/^\d+h|\d+m|season|language|u\/a|pg|nc16|18\+|16\+|13\+/i.test(t));
+              const languages: string[] = Array.isArray(info?.content_language_selector?.languages)
+                ? info.content_language_selector.languages.map((l: any) => String(l?.language?.name || "").trim()).filter(Boolean)
+                : [];
+              return {
+                title,
+                poster,
+                backdrop,
+                description: info?.description ? String(info.description).trim() : undefined,
+                isTv,
+                year: yearTag ? parseInt(yearTag, 10) : undefined,
+                genre: genreTag || undefined,
+                languages
+              };
+            }).filter((item: any) => Boolean(item.title));
+
+            if (parsed.length >= 6) {
+              console.log(`[Top10] Successfully parsed ${parsed.length} live titles from JioHotstar home`);
+              return Promise.all(
+                parsed.slice(0, 10).map((item: any, idx: number) =>
+                  enrichTop10Item(item.title, idx + 1, "hotstar", item.isTv, item.poster, undefined, item.backdrop, null, {
+                    description: item.description,
+                    year: item.year,
+                    genre: item.genre,
+                    languages: item.languages
+                  })
+                )
+              );
+            }
+          }
+        }
+      }
+    } catch (err) {
+      console.warn("[Top10] Hotstar home scrape failed, trying JustWatch JioHotstar India:", err);
+    }
+
+    // 2. Secondary Live Fallback: JustWatch India JioHotstar (jhs)
+    try {
+      const jwQuery = {
+        operationName: "GetPopularTitles",
+        variables: {
+          country: "IN",
+          first: 15,
+          language: "en",
+          popularTitlesFilter: { packages: ["jhs"] },
+          sortBy: "TRENDING",
+          sortRandomSeed: 0
+        },
+        query: `query GetPopularTitles($country: Country!, $first: Int!, $language: Language!, $popularTitlesFilter: TitleFilter, $sortBy: PopularTitlesSorting!) {
+          popularTitles(country: $country, first: $first, filter: $popularTitlesFilter, sortBy: $sortBy) {
+            edges {
+              node {
+                objectType
+                content(country: $country, language: $language) {
+                  title
+                  originalReleaseYear
+                  externalIds { imdbId tmdbId }
+                }
+              }
+            }
+          }
+        }`
+      };
+      const jwRes = await fetch("https://apis.justwatch.com/graphql", {
+        method: "POST",
+        headers: {
+          "Content-Type": "application/json",
+          "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0.0.0 Safari/537.36"
+        },
+        body: JSON.stringify(jwQuery)
+      });
+      if (jwRes.ok) {
+        const jwData: any = await jwRes.json();
+        const edges = jwData?.data?.popularTitles?.edges || [];
+        const liveItems = edges
+          .map((e: any) => ({
+            title: e?.node?.content?.title,
+            isTv: e?.node?.objectType === "SHOW",
+            tmdbId: e?.node?.content?.externalIds?.tmdbId || null
+          }))
+          .filter((item: any) => Boolean(item.title));
+        if (liveItems.length >= 6) {
+          return Promise.all(
+            liveItems.slice(0, 10).map((item: any, idx: number) =>
+              enrichTop10Item(item.title, idx + 1, "hotstar", item.isTv, undefined, undefined, undefined, item.tmdbId)
+            )
+          );
+        }
+      }
+    } catch (err) {
+      console.warn("[Top10] JustWatch JioHotstar fallback error:", err);
+    }
+
+    // 3. Tertiary Live Fallback: TMDb JioHotstar India (providers 2336 | 122)
+    try {
+      const [movieRes, tvRes] = await Promise.allSettled([
+        fetch(`${TMDB_BASE_URL}/discover/movie?api_key=${TMDB_API_KEY}&with_watch_providers=2336|122&watch_region=IN&sort_by=popularity.desc&page=1`).then(r => r.json()),
+        fetch(`${TMDB_BASE_URL}/discover/tv?api_key=${TMDB_API_KEY}&with_watch_providers=2336|122&watch_region=IN&sort_by=popularity.desc&page=1`).then(r => r.json())
+      ]);
+      const combined: any[] = [];
+      if (movieRes.status === "fulfilled" && Array.isArray((movieRes.value as any)?.results)) {
+        for (const m of (movieRes.value as any).results) {
+          if (m?.poster_path && m?.title) combined.push({ ...m, media_type: "movie" });
+        }
+      }
+      if (tvRes.status === "fulfilled" && Array.isArray((tvRes.value as any)?.results)) {
+        for (const t of (tvRes.value as any).results) {
+          if (t?.poster_path && t?.name) combined.push({ ...t, media_type: "tv" });
+        }
+      }
+      combined.sort((a, b) => (b.popularity || 0) - (a.popularity || 0));
+      if (combined.length >= 6) {
+        return combined.slice(0, 10).map((hit, idx) => {
+          const rank = idx + 1;
+          const isTv = hit.media_type === "tv";
+          const poster = `${TMDB_IMG_POSTER}${hit.poster_path}`;
+          const backdrop = hit.backdrop_path ? `${TMDB_IMG_BACKDROP}${hit.backdrop_path}` : poster;
+          return {
+            id: `hotstar-top10-${rank}-${hit.id}`,
+            rank,
+            title: hit.title || hit.name,
+            description: hit.overview || `Rank #${rank} trending on JioHotstar India today.`,
+            thumbnail: poster,
+            poster,
+            backdrop,
+            genre: isTv ? "TV Series" : "Feature Film",
+            year: parseInt((hit.release_date || hit.first_air_date || "2026").slice(0, 4), 10) || 2026,
+            rating: hit.adult ? "18+" : "PG-13",
+            views: 3500000 - rank * 150000,
+            userRating: hit.vote_average ? Math.round(hit.vote_average * 10) / 10 : 8.0,
+            criticScore: hit.vote_average ? Math.round(hit.vote_average * 10) : 80,
+            tmdbId: hit.id,
+            watchmodeId: hit.id,
+            isTv,
+            videoUrl: "https://commondatastorage.googleapis.com/gtv-videos-bucket/sample/BigBuckBunny.mp4"
+          };
+        });
+      }
+    } catch {}
+
+    return [];
+  }
+
+  async function getOrRefreshTop10(platform: 'netflix' | 'prime' | 'hotstar', forceRefresh: boolean = false) {
     const now = Date.now();
     const cached = top10ServerCache[platform];
-    if (cached && !forceRefresh && (now - cached.lastUpdated < TWENTY_FOUR_HOURS)) {
+    if (cached && !forceRefresh && (now - cached.lastUpdated < TOP10_REFRESH_INTERVAL_MS) && cached.movies.length > 0) {
       return cached;
     }
-    const sourceUrl = platform === 'netflix' ? 'https://www.netflix.com/tudum/top10/india' : 'https://flixpatrol.com/top10/amazon-prime/india/';
-    const movies = platform === 'netflix' ? await scrapeNetflixTop10() : await scrapePrimeTop10();
+    const sourceUrl =
+      platform === 'netflix'
+        ? 'https://www.netflix.com/tudum/top10/india'
+        : platform === 'prime'
+          ? 'https://flixpatrol.com/top10/amazon-prime/india/'
+          : 'https://www.hotstar.com/in/home';
+    const movies =
+      platform === 'netflix'
+        ? await scrapeNetflixTop10()
+        : platform === 'prime'
+          ? await scrapePrimeTop10()
+          : await scrapeHotstarTop10();
     const entry: Top10CacheEntry = {
       lastUpdated: now,
-      nextRefreshAt: now + TWENTY_FOUR_HOURS,
+      nextRefreshAt: now + TOP10_REFRESH_INTERVAL_MS,
       sourceUrl,
       movies
     };
-    top10ServerCache[platform] = entry;
+    if (movies.length > 0) {
+      top10ServerCache[platform] = entry;
+    }
     console.log(`[Top10] Successfully updated ${platform} chart (${movies.length} items).`);
     return entry;
   }
@@ -1120,16 +1350,18 @@ Recommend exactly ONE great movie they would love. Provide response in format:
   apiRouter.get("/top10/:platform", async (req: express.Request, res: express.Response) => {
     // Always prevent stale CDN/browser caching so real site visitors and manual Sync get live charts immediately
     res.set("Cache-Control", "no-store, no-cache, must-revalidate, proxy-revalidate");
+    res.set("CDN-Cache-Control", "no-store");
     res.set("Pragma", "no-cache");
     res.set("Expires", "0");
     res.set("Access-Control-Allow-Origin", "*");
-    const platform = String(req.params.platform || '').toLowerCase();
-    if (platform !== 'netflix' && platform !== 'prime') {
-      return res.status(400).json({ success: false, error: "Supported platforms are 'netflix' or 'prime'" });
+    const rawPlatform = String(req.params.platform || '').toLowerCase();
+    const platform = rawPlatform === 'disney' || rawPlatform === 'jiohotstar' ? 'hotstar' : rawPlatform;
+    if (platform !== 'netflix' && platform !== 'prime' && platform !== 'hotstar') {
+      return res.status(400).json({ success: false, error: "Supported platforms are 'netflix', 'prime', or 'hotstar'" });
     }
     const forceRefresh = req.query.refresh === 'true';
     try {
-      const data = await getOrRefreshTop10(platform as 'netflix' | 'prime', forceRefresh);
+      const data = await getOrRefreshTop10(platform as 'netflix' | 'prime' | 'hotstar', forceRefresh);
       res.json({
         success: true,
         platform,
@@ -1215,17 +1447,19 @@ Recommend exactly ONE great movie they would love. Provide response in format:
     }
   });
 
-  // Scheduled 24-hour background refresher
+  // Scheduled 30-minute background refresher for Netflix, Prime Video, and JioHotstar Top 10
   setInterval(async () => {
-    console.log("Triggering scheduled 24-hour Top 10 refresh...");
+    console.log("Triggering scheduled Top 10 refresh (Netflix, Prime, JioHotstar)...");
     try { await getOrRefreshTop10('netflix', true); } catch (e) { console.error("Netflix refresh error:", e); }
     try { await getOrRefreshTop10('prime', true); } catch (e) { console.error("Prime refresh error:", e); }
-  }, TWENTY_FOUR_HOURS);
+    try { await getOrRefreshTop10('hotstar', true); } catch (e) { console.error("Hotstar refresh error:", e); }
+  }, TOP10_REFRESH_INTERVAL_MS);
 
   // Warm cache immediately on startup in background
   setTimeout(async () => {
     try { await getOrRefreshTop10('netflix'); } catch {}
     try { await getOrRefreshTop10('prime'); } catch {}
+    try { await getOrRefreshTop10('hotstar'); } catch {}
   }, 1000);
 
   // TMDb Status & Connectivity Check
