@@ -12,7 +12,7 @@ import {
 } from 'firebase/firestore';
 import { auth, db } from '../firebase.ts';
 import { CustomPlaylist, Movie, PlaylistMovieItem, User } from '../types.ts';
-import { handleFirestoreError, OperationType } from './firestoreErrorHandler.ts';
+import { handleFirestoreError, OperationType } from './firestoreGuard.ts';
 
 const PLAYLISTS_STORAGE_KEY = 'geministream_custom_playlists_v1';
 const PLAYLISTS_UPDATED_EVENT = 'geministream_playlists_updated';

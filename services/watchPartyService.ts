@@ -19,7 +19,7 @@ import {
   WatchPartyReaction,
   WatchPartyRoom,
 } from '../types.ts';
-import { handleFirestoreError, OperationType } from './firestoreErrorHandler.ts';
+import { handleFirestoreError, OperationType } from './firestoreGuard.ts';
 import { getMovieTmdbId, isTvOrSeries } from './streamService.ts';
 
 const PARTY_GUEST_KEY = 'geministream_party_participant_id_v1';

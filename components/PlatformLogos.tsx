@@ -97,12 +97,38 @@ export const CrunchyrollLogo: React.FC<LogoProps> = ({ className = 'h-7' }) => (
   </div>
 );
 
+export const SonyLivGoldMark: React.FC<{ className?: string }> = ({ className = 'h-7 w-auto' }) => (
+  <svg
+    viewBox="0 0 84 36"
+    fill="none"
+    xmlns="http://www.w3.org/2000/svg"
+    className={className}
+    aria-label="SonyLIV"
+  >
+    <defs>
+      <linearGradient id="sonylivGoldGrad" x1="0" y1="0" x2="84" y2="36" gradientUnits="userSpaceOnUse">
+        <stop offset="0%" stopColor="#FFE14D" />
+        <stop offset="50%" stopColor="#FF9E00" />
+        <stop offset="100%" stopColor="#F97316" />
+      </linearGradient>
+    </defs>
+    {/* Bold L */}
+    <path d="M4 5H13.2V24.8H24.5V32H4V5Z" fill="url(#sonylivGoldGrad)" />
+    {/* Bold I */}
+    <path d="M28.5 11.5H37.2V32H28.5V11.5Z" fill="url(#sonylivGoldGrad)" />
+    <circle cx="32.85" cy="6.2" r="4.3" fill="url(#sonylivGoldGrad)" />
+    {/* Signature angled V swoosh */}
+    <path
+      d="M41.5 11.5H51.2L57.5 24.4L67.8 4.2H79.5L62.2 32H52.5L41.5 11.5Z"
+      fill="url(#sonylivGoldGrad)"
+    />
+  </svg>
+);
+
 export const SonyLivLogo: React.FC<LogoProps> = ({ className = 'h-7' }) => (
-  <div className={`flex items-center gap-1 select-none ${className}`}>
-    <span className="font-semibold text-white/90 text-sm sm:text-base tracking-tight">Sony</span>
-    <span className="font-black text-base sm:text-lg tracking-tight bg-gradient-to-r from-[#38bdf8] via-[#a855f7] to-[#f59e0b] bg-clip-text text-transparent">
-      LIV
-    </span>
+  <div className={`flex items-center gap-1.5 select-none ${className}`}>
+    <span className="font-semibold text-white/95 text-sm sm:text-base tracking-tight">Sony</span>
+    <SonyLivGoldMark className="h-5 sm:h-6 w-auto" />
   </div>
 );
 

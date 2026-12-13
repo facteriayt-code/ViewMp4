@@ -39,7 +39,7 @@ import { OfflineIndicator } from './components/OfflineIndicator.tsx';
 import { PlatformTransitionOverlay, TransitionEntity } from './components/PlatformTransitionOverlay.tsx';
 import { WatchPartyModal } from './components/WatchPartyModal.tsx';
 import { PlaylistsModal } from './components/PlaylistsModal.tsx';
-import { testFirestoreConnection } from './services/firestoreErrorHandler.ts';
+import { testFirestoreConnection } from './services/firestoreGuard.ts';
 import { hydrateEpisodeProgressFromCloud } from './services/episodeTrackerService.ts';
 import { hydrateUserPlaylistsFromCloud } from './services/playlistService.ts';
 

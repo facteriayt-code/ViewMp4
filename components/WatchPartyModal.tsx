@@ -18,6 +18,10 @@ import {
   RefreshCw,
   Share2,
   Link2,
+  Pause,
+  Volume2,
+  Zap,
+  Wrench,
 } from 'lucide-react';
 import {
   Movie,
@@ -45,11 +49,22 @@ import {
   upsertPartyParticipant,
 } from '../services/watchPartyService.ts';
 import {
+  getMovieImdbId,
   getMovieStreamServers,
   getMovieTmdbId,
+  isIndianContent,
   isTvOrSeries,
   StreamServer,
 } from '../services/streamService.ts';
+import {
+  DirectoryMatchResponse,
+  getChromeMkvStreamUrl,
+  getGhuriStreamUrl,
+  GhuriMatchResponse,
+  isVerifiedFsPlusUrl,
+  matchMovieInDirectory,
+  matchMovieInGhuri,
+} from '../services/movieDirectoryService.ts';
 
 interface WatchPartyModalProps {
   isOpen: boolean;
@@ -73,13 +88,26 @@ interface FloatingReaction extends WatchPartyReaction {
 
 // Map any legacy server ID aliases to real streamService IDs
 const normalizeServerId = (rawId?: string): string => {
-  if (!rawId) return 'thugtv-primary';
+  if (!rawId) return 'ghuri-direct';
+  if (rawId === 'ghuri') return 'ghuri-direct';
+  if (rawId === 'plus' || rawId === 'fsplus') return 'fsplus-direct';
   if (rawId === 'thugtv') return 'thugtv-primary';
   if (rawId === 'filmu') return 'filmu-primary';
   if (rawId === 'streamrip') return 'streamrip-primary';
   if (rawId === 'autoembed') return 'autoembed-mirror';
   if (rawId === 'vidrock') return 'vidrock-stream';
   return rawId;
+};
+
+const formatClockTime = (seconds: number): string => {
+  const safe = Math.max(0, Math.floor(seconds || 0));
+  const hrs = Math.floor(safe / 3600);
+  const mins = Math.floor((safe % 3600) / 60);
+  const secs = safe % 60;
+  if (hrs > 0) {
+    return `${hrs}:${String(mins).padStart(2, '0')}:${String(secs).padStart(2, '0')}`;
+  }
+  return `${mins}:${String(secs).padStart(2, '0')}`;
 };
 
 export const WatchPartyModal: React.FC<WatchPartyModalProps> = ({
@@ -99,6 +127,7 @@ export const WatchPartyModal: React.FC<WatchPartyModalProps> = ({
   const [lobbySearch, setLobbySearch] = useState('');
   const [lobbySeason, setLobbySeason] = useState(initialSeason);
   const [lobbyEpisode, setLobbyEpisode] = useState(initialEpisode);
+  const [lobbyServerId, setLobbyServerId] = useState<'ghuri-direct' | 'fsplus-direct' | 'thugtv-primary'>('ghuri-direct');
   const [allowGuestControl, setAllowGuestControl] = useState(true);
   const [joinCodeInput, setJoinCodeInput] = useState(initialRoomCode || '');
   const [lobbyError, setLobbyError] = useState<string | null>(null);
@@ -121,9 +150,27 @@ export const WatchPartyModal: React.FC<WatchPartyModalProps> = ({
   const [adShieldEnabled, setAdShieldEnabled] = useState(true);
   const [roomNotice, setRoomNotice] = useState<string | null>(null);
 
+  // Direct HD Servers state (Ghuri Hindi/HD Direct + Plus Direct HD)
+  const [ghuriMatch, setGhuriMatch] = useState<GhuriMatchResponse | null>(null);
+  const [ghuriStatus, setGhuriStatus] = useState<'idle' | 'checking' | 'matched' | 'not-found'>('idle');
+  const [ghuriUseRemux, setGhuriUseRemux] = useState(false);
+  const [ghuriAudioTrack, setGhuriAudioTrack] = useState(0);
+  const [directoryMatch, setDirectoryMatch] = useState<DirectoryMatchResponse | null>(null);
+  const [directoryStatus, setDirectoryStatus] = useState<'idle' | 'checking' | 'matched' | 'not-found'>('idle');
+  const [plusUseMkvFix, setPlusUseMkvFix] = useState(false);
+  const [remuxStartSec, setRemuxStartSec] = useState(0);
+  const [directAutoplayBlocked, setDirectAutoplayBlocked] = useState(false);
+  const [directPlaybackError, setDirectPlaybackError] = useState<string | null>(null);
+  const [localVideoTime, setLocalVideoTime] = useState(0);
+
   const chatEndRef = useRef<HTMLDivElement | null>(null);
   const roomRef = useRef<WatchPartyRoom | null>(null);
   const invitePopoverRef = useRef<HTMLDivElement | null>(null);
+  const directVideoRef = useRef<HTMLVideoElement | null>(null);
+  const isApplyingRemoteSyncRef = useRef(false);
+  const lastLocalSyncPushRef = useRef(0);
+  const ghuriStatusRef = useRef<'idle' | 'checking' | 'matched' | 'not-found'>('idle');
+  const directoryStatusRef = useRef<'idle' | 'checking' | 'matched' | 'not-found'>('idle');
 
   useEffect(() => {
     roomRef.current = room;
@@ -269,11 +316,11 @@ export const WatchPartyModal: React.FC<WatchPartyModalProps> = ({
     return list.slice(0, 16);
   }, [catalogMovies, switcherQuery]);
 
-  // Build real, working embed server list from streamService (matches VideoPlayer servers 1:1)
-  const availableServers: StreamServer[] = useMemo(() => {
-    if (!room) return [];
+  // Resolve full Movie object for active room
+  const resolvedRoomMovie: Movie | null = useMemo(() => {
+    if (!room) return null;
     const catalogMatch = catalogMovies.find((m) => m.id === room.movieId);
-    const resolvedMovie: Movie = {
+    return {
       ...(catalogMatch || {}),
       id: room.movieId,
       title: room.movieTitle,
@@ -288,9 +335,220 @@ export const WatchPartyModal: React.FC<WatchPartyModalProps> = ({
       tmdbId: room.movieTmdbId ?? catalogMatch?.tmdbId,
       watchmodeId: room.movieTmdbId ?? catalogMatch?.watchmodeId,
     };
-    const all = getMovieStreamServers(resolvedMovie, room.season, room.episode);
-    return all.filter((s) => s.type === 'iframe' && Boolean(s.url));
   }, [room, catalogMovies]);
+
+  // Parallel Auto-Match for Ghuri Hindi/HD Direct & Plus Direct HD whenever active room title/episode changes
+  useEffect(() => {
+    if (!room || !resolvedRoomMovie) {
+      setGhuriMatch(null);
+      setGhuriStatus('idle');
+      ghuriStatusRef.current = 'idle';
+      setDirectoryMatch(null);
+      setDirectoryStatus('idle');
+      directoryStatusRef.current = 'idle';
+      return;
+    }
+
+    let cancelled = false;
+    const alreadyFsPlus =
+      resolvedRoomMovie.directorySource === 'fs.plus.net.bd' &&
+      Boolean(resolvedRoomMovie.videoUrl && isVerifiedFsPlusUrl(resolvedRoomMovie.videoUrl));
+
+    setGhuriMatch(null);
+    setGhuriUseRemux(false);
+    setGhuriAudioTrack(0);
+    setGhuriStatus('checking');
+    ghuriStatusRef.current = 'checking';
+
+    setDirectoryMatch(null);
+    setPlusUseMkvFix(false);
+    setRemuxStartSec(0);
+    setDirectPlaybackError(null);
+    setDirectAutoplayBlocked(false);
+    setDirectoryStatus(alreadyFsPlus ? 'matched' : 'checking');
+    directoryStatusRef.current = alreadyFsPlus ? 'matched' : 'checking';
+
+    const matchParams = {
+      title: resolvedRoomMovie.title,
+      year: resolvedRoomMovie.year,
+      tmdbId: getMovieTmdbId(resolvedRoomMovie),
+      imdbId: getMovieImdbId(resolvedRoomMovie),
+      isTv: Boolean(room.movieIsTv),
+      isIndian: isIndianContent(resolvedRoomMovie),
+      season: room.season,
+      episode: room.episode,
+    };
+
+    const autoFallbackIfCurrent = (failedId: 'ghuri-direct' | 'fsplus-direct') => {
+      const currentRoom = roomRef.current;
+      if (!currentRoom) return;
+      const currId = normalizeServerId(currentRoom.serverId);
+      if (currId !== failedId) return;
+
+      if (failedId === 'ghuri-direct') {
+        if (directoryStatusRef.current === 'matched' || directoryStatusRef.current === 'checking') {
+          setRoom((prev) => (prev ? { ...prev, serverId: 'fsplus-direct' } : prev));
+          return;
+        }
+        setRoom((prev) => (prev ? { ...prev, serverId: 'thugtv-primary' } : prev));
+        showTempNotice('Title not on Ghuri/Plus Direct — switched to ThugTV 4K');
+        return;
+      }
+
+      if (failedId === 'fsplus-direct') {
+        if (ghuriStatusRef.current === 'matched') {
+          setRoom((prev) => (prev ? { ...prev, serverId: 'ghuri-direct' } : prev));
+          return;
+        }
+        setRoom((prev) => (prev ? { ...prev, serverId: 'thugtv-primary' } : prev));
+        showTempNotice('Title not on Plus Direct HD — switched to ThugTV 4K');
+      }
+    };
+
+    // 1. Auto-match Ghuri Hindi/HD Direct
+    matchMovieInGhuri(matchParams)
+      .then((res) => {
+        if (cancelled) return;
+        if (res?.found && res.videoPath && res.streamUrl) {
+          setGhuriMatch(res);
+          setGhuriStatus('matched');
+          ghuriStatusRef.current = 'matched';
+          setGhuriAudioTrack(typeof res.defaultAudioTrack === 'number' ? res.defaultAudioTrack : 0);
+          setGhuriUseRemux(Boolean(res.needsAudioFix && res.canTranscodeMkv));
+          return;
+        }
+        setGhuriStatus('not-found');
+        ghuriStatusRef.current = 'not-found';
+        autoFallbackIfCurrent('ghuri-direct');
+      })
+      .catch(() => {
+        if (cancelled) return;
+        setGhuriStatus('not-found');
+        ghuriStatusRef.current = 'not-found';
+        autoFallbackIfCurrent('ghuri-direct');
+      });
+
+    // 2. Auto-match Plus Direct HD (fs.plus.net.bd)
+    if (!alreadyFsPlus) {
+      matchMovieInDirectory(matchParams)
+        .then((res) => {
+          if (cancelled) return;
+          if (res?.found && res.video?.directUrl && isVerifiedFsPlusUrl(res.video.directUrl)) {
+            setDirectoryMatch(res);
+            setDirectoryStatus('matched');
+            directoryStatusRef.current = 'matched';
+            setPlusUseMkvFix(Boolean(res.isMkv && res.needsAudioFix && res.canTranscodeMkv));
+            return;
+          }
+          setDirectoryStatus('not-found');
+          directoryStatusRef.current = 'not-found';
+          autoFallbackIfCurrent('fsplus-direct');
+        })
+        .catch(() => {
+          if (cancelled) return;
+          setDirectoryStatus('not-found');
+          directoryStatusRef.current = 'not-found';
+          autoFallbackIfCurrent('fsplus-direct');
+        });
+    }
+
+    return () => {
+      cancelled = true;
+    };
+  }, [room?.movieId, room?.movieTitle, room?.season, room?.episode, room?.movieIsTv, resolvedRoomMovie]);
+
+  // Build real, working server list: Ghuri Direct + Plus Direct HD + Embed Servers
+  const availableServers: StreamServer[] = useMemo(() => {
+    if (!room || !resolvedRoomMovie) return [];
+
+    const ghuriServer: StreamServer =
+      ghuriMatch?.found && ghuriMatch.videoPath && ghuriMatch.streamUrl
+        ? {
+            id: 'ghuri-direct',
+            name: `Ghuri Direct HD (${ghuriMatch.quality || 'HD'})`,
+            badge: 'Live Sync • Zero Ads',
+            url: ghuriMatch.streamUrl,
+            type: 'video',
+            quality: ghuriMatch.quality || '1080p',
+            description: 'Direct ad-free stream with frame-accurate Watch Party sync',
+            isGhuriDirect: true,
+            ghuriVideoPath: ghuriMatch.videoPath,
+            ghuriAudioTracks: ghuriMatch.audioTracks || [],
+            isMkv: Boolean(ghuriMatch.isMkv),
+            needsAudioFix: Boolean(ghuriMatch.needsAudioFix),
+            canTranscodeMkv: Boolean(ghuriMatch.canTranscodeMkv),
+            durationSeconds: ghuriMatch.durationSeconds ?? null,
+          }
+        : {
+            id: 'ghuri-direct',
+            name:
+              ghuriStatus === 'checking'
+                ? 'Ghuri Direct HD (Checking...)'
+                : 'Ghuri Direct HD (Not found)',
+            badge: ghuriStatus === 'checking' ? 'Checking' : 'Unavailable',
+            url: '',
+            type: 'video',
+            quality: '1080p',
+            description: 'Checking Ghuri direct server',
+            isGhuriDirect: true,
+          };
+
+    const existingFsPlus =
+      resolvedRoomMovie.directorySource === 'fs.plus.net.bd' &&
+      resolvedRoomMovie.videoUrl &&
+      isVerifiedFsPlusUrl(resolvedRoomMovie.videoUrl);
+
+    const plusServer: StreamServer =
+      directoryMatch?.found && directoryMatch.video?.directUrl
+        ? {
+            id: 'fsplus-direct',
+            name: `Plus Direct HD (${directoryMatch.video.quality || 'HD'})`,
+            badge: 'Live Sync • Zero Ads',
+            url: directoryMatch.video.directUrl,
+            rawDirectUrl: directoryMatch.video.directUrl,
+            directoryHref: directoryMatch.video.href,
+            subtitleUrl: directoryMatch.subtitleUrl || undefined,
+            type: 'video',
+            quality: directoryMatch.video.quality || '1080p',
+            description: 'Direct Plus HD stream with real-time Watch Party sync',
+            isDirectDirectory: true,
+            isMkv: Boolean(directoryMatch.isMkv),
+            needsAudioFix: Boolean(directoryMatch.needsAudioFix),
+            canTranscodeMkv: Boolean(directoryMatch.canTranscodeMkv),
+            durationSeconds: directoryMatch.durationSeconds ?? null,
+          }
+        : existingFsPlus
+          ? {
+              id: 'fsplus-direct',
+              name: 'Plus Direct HD (Ready)',
+              badge: 'Live Sync • Zero Ads',
+              url: resolvedRoomMovie.videoUrl!,
+              rawDirectUrl: resolvedRoomMovie.videoUrl!,
+              subtitleUrl: resolvedRoomMovie.subtitleUrl,
+              type: 'video',
+              quality: resolvedRoomMovie.rating || '1080p',
+              description: 'Direct Plus HD stream with real-time Watch Party sync',
+              isDirectDirectory: true,
+            }
+          : {
+              id: 'fsplus-direct',
+              name:
+                directoryStatus === 'checking'
+                  ? 'Plus Direct HD (Checking...)'
+                  : 'Plus Direct HD (Not found)',
+              badge: directoryStatus === 'checking' ? 'Checking' : 'Unavailable',
+              url: '',
+              type: 'video',
+              quality: '1080p',
+              description: 'Checking Plus Direct HD server',
+              isDirectDirectory: true,
+            };
+
+    const embeds = getMovieStreamServers(resolvedRoomMovie, room.season, room.episode).filter(
+      (s) => s.type === 'iframe' && Boolean(s.url)
+    );
+    return [ghuriServer, plusServer, ...embeds];
+  }, [room, resolvedRoomMovie, ghuriMatch, ghuriStatus, directoryMatch, directoryStatus]);
 
   const activeServer: StreamServer | null = useMemo(() => {
     if (!room || availableServers.length === 0) return null;
@@ -302,6 +560,78 @@ export const WatchPartyModal: React.FC<WatchPartyModalProps> = ({
     );
   }, [room, availableServers]);
 
+  const isDirectVideoMode = activeServer?.type === 'video';
+
+  // Compute active direct HTML5 <video> URL for Ghuri or Plus Direct HD
+  const resolvedDirectVideoUrl = useMemo(() => {
+    if (!activeServer || activeServer.type !== 'video') return null;
+    if (activeServer.id === 'ghuri-direct') {
+      if (!activeServer.ghuriVideoPath) return null;
+      if (ghuriUseRemux && activeServer.canTranscodeMkv) {
+        return getGhuriStreamUrl(activeServer.ghuriVideoPath, {
+          transcode: true,
+          audioTrack: ghuriAudioTrack,
+          startSec: remuxStartSec,
+        });
+      }
+      return getGhuriStreamUrl(activeServer.ghuriVideoPath);
+    }
+    if (activeServer.id === 'fsplus-direct') {
+      if (plusUseMkvFix && activeServer.canTranscodeMkv && activeServer.directoryHref) {
+        return getChromeMkvStreamUrl(activeServer.directoryHref, remuxStartSec);
+      }
+      return activeServer.rawDirectUrl || activeServer.url || null;
+    }
+    return activeServer.url || null;
+  }, [activeServer, ghuriUseRemux, ghuriAudioTrack, plusUseMkvFix, remuxStartSec]);
+
+  // Apply real-time Firestore playback sync (play / pause / timestamp) to native <video> element
+  const applyRemoteDirectSync = (targetRoom: WatchPartyRoom | null, forceSeek = false) => {
+    const video = directVideoRef.current;
+    if (!video || !targetRoom || !isDirectVideoMode || !resolvedDirectVideoUrl) return;
+
+    const elapsedSinceUpdate = targetRoom.isPlaying
+      ? Math.max(0, (Date.now() - (targetRoom.updatedAt || Date.now())) / 1000)
+      : 0;
+    let targetSec = Math.max(0, (targetRoom.currentTimeSeconds || 0) + elapsedSinceUpdate);
+    if (Number.isFinite(video.duration) && video.duration > 2) {
+      targetSec = Math.min(targetSec, Math.max(0, video.duration - 1));
+    }
+
+    const drift = Math.abs((video.currentTime || 0) - targetSec);
+    isApplyingRemoteSyncRef.current = true;
+
+    if (video.readyState >= 1 && (forceSeek || drift > 2.6)) {
+      try {
+        video.currentTime = targetSec;
+      } catch {
+        // ignore seek before seekable
+      }
+    }
+
+    if (targetRoom.isPlaying && video.paused) {
+      video
+        .play()
+        .then(() => {
+          setDirectAutoplayBlocked(false);
+        })
+        .catch(() => {
+          setDirectAutoplayBlocked(true);
+        });
+    } else if (!targetRoom.isPlaying && !video.paused) {
+      video.pause();
+    }
+
+    window.setTimeout(() => {
+      isApplyingRemoteSyncRef.current = false;
+    }, 450);
+  };
+
+  useEffect(() => {
+    if (!room || !isDirectVideoMode || !resolvedDirectVideoUrl) return;
+    applyRemoteDirectSync(room, false);
+  }, [room?.isPlaying, room?.currentTimeSeconds, room?.updatedAt, isDirectVideoMode, resolvedDirectVideoUrl]);
+
   const inviteShareUrl = useMemo(() => {
     if (!room) return '';
     return getWatchPartyShareUrl(room.roomCode);
@@ -310,6 +640,57 @@ export const WatchPartyModal: React.FC<WatchPartyModalProps> = ({
   if (!isOpen) return null;
 
   const canControl = Boolean(room && (room.hostId === actor.id || room.allowGuestControl));
+
+  const pushDirectPlaybackState = async (isPlaying: boolean, currentSeconds: number, announce?: string) => {
+    if (!room || !canControl) return;
+    const now = Date.now();
+    if (now - lastLocalSyncPushRef.current < 350 && !announce) return;
+    lastLocalSyncPushRef.current = now;
+    const safeSec = Math.max(0, Math.floor(currentSeconds || 0));
+    setRoom((prev) =>
+      prev ? { ...prev, isPlaying, currentTimeSeconds: safeSec, updatedAt: now } : prev
+    );
+    try {
+      await updateWatchPartyRoomState(room.roomCode, {
+        isPlaying,
+        currentTimeSeconds: safeSec,
+      });
+      if (announce) {
+        showTempNotice(announce);
+      }
+    } catch {
+      // non-fatal sync push
+    }
+  };
+
+  const handleDirectVideoPlay = () => {
+    setDirectAutoplayBlocked(false);
+    if (isApplyingRemoteSyncRef.current || !canControl || !directVideoRef.current) return;
+    void pushDirectPlaybackState(true, directVideoRef.current.currentTime + remuxStartSec);
+  };
+
+  const handleDirectVideoPause = () => {
+    if (isApplyingRemoteSyncRef.current || !canControl || !directVideoRef.current) return;
+    void pushDirectPlaybackState(false, directVideoRef.current.currentTime + remuxStartSec);
+  };
+
+  const handleDirectVideoSeeked = () => {
+    if (isApplyingRemoteSyncRef.current || !canControl || !directVideoRef.current) return;
+    const sec = directVideoRef.current.currentTime + remuxStartSec;
+    void pushDirectPlaybackState(!directVideoRef.current.paused, sec, `Synced everyone to ${formatClockTime(sec)}`);
+  };
+
+  const handleToggleDirectPlayPause = () => {
+    const video = directVideoRef.current;
+    if (!video || !room || !canControl) return;
+    if (video.paused) {
+      video.play().catch(() => setDirectAutoplayBlocked(true));
+      void pushDirectPlaybackState(true, video.currentTime + remuxStartSec, 'Resumed for everyone');
+    } else {
+      video.pause();
+      void pushDirectPlaybackState(false, video.currentTime + remuxStartSec, 'Paused for everyone');
+    }
+  };
 
   const handleCreateRoom = async () => {
     if (!selectedMovie) {
@@ -324,7 +705,7 @@ export const WatchPartyModal: React.FC<WatchPartyModalProps> = ({
         {
           season: lobbySeason,
           episode: lobbyEpisode,
-          serverId: 'thugtv-primary',
+          serverId: lobbyServerId,
           allowGuestControl,
         },
         user
@@ -581,26 +962,36 @@ export const WatchPartyModal: React.FC<WatchPartyModalProps> = ({
               </div>
             )}
 
-            {/* Ad Shield Toggle (matches VideoPlayer sandbox mode) */}
-            <button
-              type="button"
-              onClick={() => {
-                setAdShieldEnabled((prev) => {
-                  const next = !prev;
-                  showTempNotice(next ? 'Ad Shield enabled (popups blocked)' : 'Ad Shield off (compatibility mode)');
-                  return next;
-                });
-              }}
-              className={`hidden md:flex h-9 px-2.5 rounded-lg border text-xs font-semibold items-center gap-1.5 transition whitespace-nowrap ${
-                adShieldEnabled
-                  ? 'bg-emerald-500/15 border-emerald-400/35 text-emerald-300'
-                  : 'bg-white/[0.06] border-white/15 text-white/60 hover:text-white'
-              }`}
-              title="Toggle Ad Shield (turn off only if a server refuses to play)"
-            >
-              <ShieldCheck className="w-3.5 h-3.5" />
-              <span className="hidden xl:inline">{adShieldEnabled ? 'Ad Shield' : 'Open Mode'}</span>
-            </button>
+            {/* Ad Shield Toggle (embed servers only) OR Direct HD Sync status */}
+            {isDirectVideoMode ? (
+              <div className="hidden md:flex items-center gap-1.5 h-9 px-2.5 rounded-lg bg-emerald-500/15 border border-emerald-400/35 text-emerald-300 text-xs font-semibold whitespace-nowrap">
+                <Zap className="w-3.5 h-3.5" />
+                <span className="hidden xl:inline">Live HD Sync</span>
+                <span className="font-mono tabular-nums text-[11px] text-emerald-200/90">
+                  {formatClockTime(localVideoTime)}
+                </span>
+              </div>
+            ) : (
+              <button
+                type="button"
+                onClick={() => {
+                  setAdShieldEnabled((prev) => {
+                    const next = !prev;
+                    showTempNotice(next ? 'Ad Shield enabled (popups blocked)' : 'Ad Shield off (compatibility mode)');
+                    return next;
+                  });
+                }}
+                className={`hidden md:flex h-9 px-2.5 rounded-lg border text-xs font-semibold items-center gap-1.5 transition whitespace-nowrap ${
+                  adShieldEnabled
+                    ? 'bg-emerald-500/15 border-emerald-400/35 text-emerald-300'
+                    : 'bg-white/[0.06] border-white/15 text-white/60 hover:text-white'
+                }`}
+                title="Toggle Ad Shield (turn off only if a server refuses to play)"
+              >
+                <ShieldCheck className="w-3.5 h-3.5" />
+                <span className="hidden xl:inline">{adShieldEnabled ? 'Ad Shield' : 'Open Mode'}</span>
+              </button>
+            )}
 
             {/* Synced Next Episode for Series */}
             {room.movieIsTv && canControl && (
@@ -631,7 +1022,14 @@ export const WatchPartyModal: React.FC<WatchPartyModalProps> = ({
             {/* Re-sync Player */}
             <button
               type="button"
-              onClick={() => setIframeReloadNonce((n) => n + 1)}
+              onClick={() => {
+                if (isDirectVideoMode && room) {
+                  applyRemoteDirectSync(room, true);
+                  showTempNotice('Re-synced playback timestamp');
+                } else {
+                  setIframeReloadNonce((n) => n + 1);
+                }
+              }}
               className="w-9 h-9 rounded-lg bg-white/[0.07] hover:bg-white/15 border border-white/10 text-white/80 hover:text-white flex items-center justify-center transition"
               title="Reload & re-sync stream"
             >
@@ -755,7 +1153,141 @@ export const WatchPartyModal: React.FC<WatchPartyModalProps> = ({
                 </div>
               )}
 
-              {activeServer?.url ? (
+              {isDirectVideoMode ? (
+                resolvedDirectVideoUrl ? (
+                  <div className="relative w-full h-full bg-black flex items-center justify-center">
+                    <video
+                      key={`${activeServer?.id}-${resolvedDirectVideoUrl}-${iframeReloadNonce}`}
+                      ref={directVideoRef}
+                      src={resolvedDirectVideoUrl}
+                      poster={room.movieBackdrop || room.moviePoster || undefined}
+                      controls
+                      playsInline
+                      preload="metadata"
+                      className="w-full h-full object-contain bg-black"
+                      onLoadedMetadata={() => {
+                        setDirectPlaybackError(null);
+                        applyRemoteDirectSync(roomRef.current, true);
+                      }}
+                      onPlay={handleDirectVideoPlay}
+                      onPause={handleDirectVideoPause}
+                      onSeeked={handleDirectVideoSeeked}
+                      onTimeUpdate={(e) => {
+                        setLocalVideoTime(Math.floor(e.currentTarget.currentTime + remuxStartSec));
+                      }}
+                      onError={() => {
+                        if (
+                          activeServer?.id === 'ghuri-direct' &&
+                          !ghuriUseRemux &&
+                          activeServer.canTranscodeMkv
+                        ) {
+                          setGhuriUseRemux(true);
+                          showTempNotice('Enabling Chrome MKV Audio Fix for Ghuri...');
+                        } else if (
+                          activeServer?.id === 'fsplus-direct' &&
+                          !plusUseMkvFix &&
+                          activeServer.canTranscodeMkv
+                        ) {
+                          setPlusUseMkvFix(true);
+                          showTempNotice('Enabling Chrome MKV Audio Fix for Plus Direct HD...');
+                        } else {
+                          setDirectPlaybackError(
+                            `${activeServer?.name || 'Direct server'} could not decode this file in your browser. Try Chrome Audio Fix or switch to ThugTV 4K.`
+                          );
+                        }
+                      }}
+                    >
+                      {activeServer?.subtitleUrl && (
+                        <track
+                          kind="subtitles"
+                          src={activeServer.subtitleUrl}
+                          srcLang="en"
+                          label="English"
+                          default
+                        />
+                      )}
+                    </video>
+
+                    {directAutoplayBlocked && (
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setDirectAutoplayBlocked(false);
+                          applyRemoteDirectSync(roomRef.current, true);
+                        }}
+                        className="absolute inset-0 z-20 bg-black/65 backdrop-blur-sm flex flex-col items-center justify-center gap-3 text-white"
+                      >
+                        <span className="w-16 h-16 rounded-full bg-white text-black flex items-center justify-center shadow-2xl">
+                          <Play className="w-7 h-7 fill-black ml-1" />
+                        </span>
+                        <span className="text-sm font-bold">Tap to Sync &amp; Play with Audio</span>
+                      </button>
+                    )}
+
+                    {directPlaybackError && (
+                      <div className="absolute inset-x-4 bottom-16 z-20 mx-auto max-w-md p-3.5 rounded-xl bg-black/90 border border-white/15 text-center space-y-2.5">
+                        <p className="text-xs text-white/85">{directPlaybackError}</p>
+                        <div className="flex flex-wrap items-center justify-center gap-2">
+                          <button
+                            type="button"
+                            onClick={() => handleSwitchServer('thugtv-primary')}
+                            className="px-3 py-1.5 rounded-lg bg-white text-black text-xs font-bold"
+                          >
+                            Switch to ThugTV 4K
+                          </button>
+                        </div>
+                      </div>
+                    )}
+                  </div>
+                ) : (
+                  <div className="w-full h-full flex flex-col items-center justify-center gap-3 p-6 text-center">
+                    {(activeServer?.id === 'ghuri-direct' && ghuriStatus === 'checking') ||
+                    (activeServer?.id === 'fsplus-direct' && directoryStatus === 'checking') ? (
+                      <>
+                        <Loader2 className="w-8 h-8 text-emerald-400 animate-spin" />
+                        <p className="text-sm font-semibold text-white">
+                          Finding ad-free Direct HD stream on{' '}
+                          {activeServer?.id === 'ghuri-direct' ? 'Ghuri' : 'Plus Direct HD'}...
+                        </p>
+                      </>
+                    ) : (
+                      <>
+                        <p className="text-sm font-semibold text-white">
+                          {room.movieTitle} was not found on{' '}
+                          {activeServer?.id === 'ghuri-direct' ? 'Ghuri Direct HD' : 'Plus Direct HD'}.
+                        </p>
+                        <div className="flex flex-wrap items-center justify-center gap-2">
+                          {activeServer?.id === 'ghuri-direct' && directoryStatus === 'matched' && (
+                            <button
+                              type="button"
+                              onClick={() => handleSwitchServer('fsplus-direct')}
+                              className="px-4 py-2 rounded-lg bg-emerald-500 text-black text-xs font-bold"
+                            >
+                              Play on Plus Direct HD
+                            </button>
+                          )}
+                          {activeServer?.id === 'fsplus-direct' && ghuriStatus === 'matched' && (
+                            <button
+                              type="button"
+                              onClick={() => handleSwitchServer('ghuri-direct')}
+                              className="px-4 py-2 rounded-lg bg-emerald-500 text-black text-xs font-bold"
+                            >
+                              Play on Ghuri Direct HD
+                            </button>
+                          )}
+                          <button
+                            type="button"
+                            onClick={() => handleSwitchServer('thugtv-primary')}
+                            className="px-4 py-2 rounded-lg bg-white text-black text-xs font-bold"
+                          >
+                            Switch to ThugTV 4K
+                          </button>
+                        </div>
+                      </>
+                    )}
+                  </div>
+                )
+              ) : activeServer?.url ? (
                 <iframe
                   key={`${activeServer.id}-${activeServer.url}-${iframeReloadNonce}-${adShieldEnabled ? 'shield' : 'open'}`}
                   src={activeServer.url}
@@ -814,14 +1346,93 @@ export const WatchPartyModal: React.FC<WatchPartyModalProps> = ({
                 ))}
               </div>
 
-              <div className="flex items-center gap-2 text-xs">
+              <div className="flex flex-wrap items-center gap-2 text-xs">
+                {/* Direct HD Synced Play/Pause + Audio Track + MKV Fix */}
+                {isDirectVideoMode && resolvedDirectVideoUrl && (
+                  <>
+                    {canControl && (
+                      <button
+                        type="button"
+                        onClick={handleToggleDirectPlayPause}
+                        className="h-7 px-2.5 rounded-lg bg-white text-black font-bold flex items-center gap-1 hover:bg-zinc-200 transition"
+                        title="Play or pause for everyone in the room"
+                      >
+                        {room.isPlaying ? (
+                          <Pause className="w-3 h-3 fill-black" />
+                        ) : (
+                          <Play className="w-3 h-3 fill-black" />
+                        )}
+                        <span>{room.isPlaying ? 'Pause All' : 'Play All'}</span>
+                      </button>
+                    )}
+
+                    {/* Ghuri Multi-Audio Track Selector */}
+                    {activeServer?.id === 'ghuri-direct' &&
+                      activeServer.ghuriAudioTracks &&
+                      activeServer.ghuriAudioTracks.length > 1 && (
+                        <div className="flex items-center gap-1 bg-white/[0.08] border border-white/15 rounded-lg px-2 h-7">
+                          <Volume2 className="w-3 h-3 text-emerald-400 shrink-0" />
+                          <select
+                            aria-label="Ghuri Audio Track"
+                            value={ghuriAudioTrack}
+                            onChange={(e) => {
+                              const trackIdx = Number(e.target.value);
+                              const curSec = directVideoRef.current
+                                ? Math.floor(directVideoRef.current.currentTime + remuxStartSec)
+                                : 0;
+                              setRemuxStartSec(curSec);
+                              setGhuriAudioTrack(trackIdx);
+                              setGhuriUseRemux(true);
+                              showTempNotice('Switched Ghuri audio track');
+                            }}
+                            className="bg-transparent text-[11px] font-semibold text-white focus:outline-none max-w-[110px]"
+                          >
+                            {activeServer.ghuriAudioTracks.map((tr) => (
+                              <option key={tr.index} value={tr.index} className="bg-[#12131a]">
+                                {tr.label}
+                              </option>
+                            ))}
+                          </select>
+                        </div>
+                      )}
+
+                    {/* Chrome MKV Audio Fix Toggle */}
+                    {activeServer?.canTranscodeMkv && (
+                      <button
+                        type="button"
+                        onClick={() => {
+                          const curSec = directVideoRef.current
+                            ? Math.floor(directVideoRef.current.currentTime + remuxStartSec)
+                            : 0;
+                          setRemuxStartSec(curSec);
+                          if (activeServer.id === 'ghuri-direct') {
+                            setGhuriUseRemux((prev) => !prev);
+                          } else {
+                            setPlusUseMkvFix((prev) => !prev);
+                          }
+                          showTempNotice('Toggled Chrome MKV Audio Fix');
+                        }}
+                        className={`h-7 px-2 rounded-lg border text-[11px] font-semibold flex items-center gap-1 transition ${
+                          (activeServer.id === 'ghuri-direct' ? ghuriUseRemux : plusUseMkvFix)
+                            ? 'bg-amber-500/20 border-amber-400/40 text-amber-300'
+                            : 'bg-white/[0.06] border-white/15 text-white/65 hover:text-white'
+                        }`}
+                        title="Enable if MKV audio is silent in Chrome"
+                      >
+                        <Wrench className="w-3 h-3" />
+                        <span className="hidden sm:inline">Audio Fix</span>
+                      </button>
+                    )}
+                  </>
+                )}
+
                 {/* Mobile Server Picker */}
                 {canControl && availableServers.length > 0 && (
                   <select
                     aria-label="Mobile playback server"
                     value={activeServer?.id || ''}
                     onChange={(e) => handleSwitchServer(e.target.value)}
-                    className="sm:hidden bg-white/[0.08] border border-white/15 rounded-lg px-2 py-1 text-xs text-white focus:outline-none max-w-[130px]"
+                    className="sm:hidden bg-white/[0.08] border border-white/15 rounded-lg px-2 py-1 text-xs text-white focus:outline-none max-w-[140px]"
                   >
                     {availableServers.map((s) => (
                       <option key={s.id} value={s.id} className="bg-[#12131a]">
@@ -1164,6 +1775,29 @@ export const WatchPartyModal: React.FC<WatchPartyModalProps> = ({
                         </label>
                       </div>
                     )}
+                    {/* Preferred Starting Server */}
+                    <div className="flex flex-wrap items-center gap-1.5 pt-1.5">
+                      {(
+                        [
+                          { id: 'ghuri-direct', label: 'Ghuri Direct HD' },
+                          { id: 'fsplus-direct', label: 'Plus Direct HD' },
+                          { id: 'thugtv-primary', label: 'ThugTV 4K' },
+                        ] as const
+                      ).map((srv) => (
+                        <button
+                          key={srv.id}
+                          type="button"
+                          onClick={() => setLobbyServerId(srv.id)}
+                          className={`px-2.5 py-1 rounded-lg text-[11px] font-semibold border transition whitespace-nowrap ${
+                            lobbyServerId === srv.id
+                              ? 'bg-emerald-500/20 border-emerald-400/50 text-emerald-300'
+                              : 'bg-white/[0.05] border-white/10 text-white/60 hover:text-white'
+                          }`}
+                        >
+                          {srv.label}
+                        </button>
+                      ))}
+                    </div>
                   </div>
                 </div>
 

@@ -1,7 +1,7 @@
 import { doc, setDoc, getDocs, collection, query, limit } from 'firebase/firestore';
 import { auth, db } from '../firebase.ts';
 import { Movie, ShowEpisodeProgress } from '../types.ts';
-import { handleFirestoreError, OperationType } from './firestoreErrorHandler.ts';
+import { handleFirestoreError, OperationType } from './firestoreGuard.ts';
 
 const EPISODE_PROGRESS_STORAGE_KEY = 'geministream_episode_tracker_v1';
 const AUTO_NEXT_PREF_KEY = 'geministream_auto_next_enabled_v1';
