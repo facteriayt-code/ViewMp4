@@ -1,6 +1,15 @@
 import { Movie } from '../types.ts';
 
-export type PlatformId = 'netflix' | 'prime' | 'disney' | 'appletv' | 'max' | 'hulu';
+export type PlatformId =
+  | 'netflix'
+  | 'prime'
+  | 'disney'
+  | 'appletv'
+  | 'max'
+  | 'hulu'
+  | 'crunchyroll'
+  | 'sonyliv'
+  | 'zee5';
 
 export interface PlatformConfig {
   id: PlatformId;
@@ -48,11 +57,33 @@ export function isMovieOnPlatform(movie: Movie, platformId: PlatformId): boolean
           return name.includes('max') || name.includes('hbo');
         case 'hulu':
           return name.includes('hulu');
+        case 'crunchyroll':
+          return name.includes('crunchyroll') || name.includes('funimation');
+        case 'sonyliv':
+          return name.includes('sonyliv') || name.includes('sony liv');
+        case 'zee5':
+          return name.includes('zee5') || name.includes('zee 5');
         default:
           return false;
       }
     });
     if (hasSource) return true;
+  }
+
+  // Smart fallback matching for specialized hubs when streamingSources lacks regional/anime tags
+  const text = `${movie.title || ''} ${movie.genre || ''} ${movie.description || ''}`.toLowerCase();
+  if (platformId === 'crunchyroll') {
+    return (
+      Boolean(movie.anilistId || movie.anist_ids) ||
+      /\banime\b|jujutsu|demon slayer|naruto|one piece|attack on titan|chainsaw man|solo leveling|bleach|dragon ball|hunter x hunter|my hero academia|death note|spy x family|vinland saga|dandadan|blue lock|frieren/i.test(text) ||
+      (/animation/i.test(movie.genre || '') && Boolean(movie.isTv))
+    );
+  }
+  if (platformId === 'sonyliv') {
+    return /scam 1992|scam 2003|rocket boys|gullak|maharani|tabbar|undekhi|tanaav|avrodh|freedom at midnight|shark tank india|sony|crime|thriller|indian|hindi|malayalam|tamil/i.test(text);
+  }
+  if (platformId === 'zee5') {
+    return /zee5|rrr|uri|kashmir files|sirf ek bandaa|ghoomer|sam bahadur|hanuman|tarla|sunflower|abhai|rangbaaz|taj|hindi|bollywood|tamil|telugu|marathi|indian|drama|action/i.test(text);
   }
 
   return false;
@@ -297,6 +328,111 @@ export const PLATFORMS: Record<PlatformId, PlatformConfig> = {
     ],
     filterMovies: (allMovies: Movie[]) => {
       return allMovies.filter(m => isMovieOnPlatform(m, 'hulu'));
+    }
+  },
+
+  crunchyroll: {
+    id: 'crunchyroll',
+    name: 'Crunchyroll',
+    shortName: 'Crunchyroll',
+    tagline: 'The World’s Largest Dedicated Anime Library · Simulcasts, Sub & Dub',
+    description: 'Stream new anime episodes straight from Japan alongside classic shonen, fantasy, and movies.',
+    brandColor: '#F47521',
+    accentBg: 'bg-[#F47521]',
+    glowColor: 'rgba(244, 117, 33, 0.45)',
+    headerBg: 'bg-[#141519]/95',
+    bodyBg: 'bg-[#000000]',
+    heroBadge: 'CRUNCHYROLL SIMULCAST',
+    top10Title: 'Top 10 Popular Anime Today',
+    ctaPlayText: 'Start Watching E1',
+    ctaInfoText: 'Add to Crunchylist',
+    navLinks: ['Home', 'Browse', 'Simulcasts', 'Movies', 'My List'],
+    categoryRows: [
+      {
+        title: 'Popular Shonen & Action Anime',
+        filter: (m) => /action|adventure|shonen|fight|demon|jujutsu|piece|naruto|bleach|titan/i.test(`${m.title} ${m.genre}`)
+      },
+      {
+        title: 'Fantasy, Isekai & Supernatural',
+        filter: (m) => /fantasy|magic|isekai|supernatural|frieren|solo leveling|chainsaw/i.test(`${m.title} ${m.genre}`)
+      },
+      {
+        title: 'Critically Acclaimed Anime Films & OVA',
+        filter: (m) => !m.isTv || (m.userRating || 0) >= 8.0
+      }
+    ],
+    filterMovies: (allMovies: Movie[]) => {
+      return allMovies.filter(m => isMovieOnPlatform(m, 'crunchyroll'));
+    }
+  },
+
+  sonyliv: {
+    id: 'sonyliv',
+    name: 'SonyLIV',
+    shortName: 'SonyLIV',
+    tagline: 'LIV Originals, Acclaimed Indian Thrillers, Regional Cinema & Sports',
+    description: 'Watch award-winning Indian web series, gripping crime dramas, and regional blockbusters.',
+    brandColor: '#F59E0B',
+    accentBg: 'bg-gradient-to-r from-[#0ea5e9] via-[#6366f1] to-[#f59e0b]',
+    glowColor: 'rgba(245, 158, 11, 0.4)',
+    headerBg: 'bg-[#0c0d12]/95',
+    bodyBg: 'bg-[#0a0b0f]',
+    heroBadge: 'LIV ORIGINAL',
+    top10Title: 'Top 10 on SonyLIV India',
+    ctaPlayText: 'Watch Now',
+    ctaInfoText: 'My List',
+    navLinks: ['Home', 'Originals', 'Movies', 'TV Shows', 'Sports'],
+    categoryRows: [
+      {
+        title: 'Acclaimed Thrillers & Crime Dramas',
+        filter: (m) => /thriller|crime|mystery|drama|scam|undekhi|tabbar/i.test(`${m.title} ${m.genre}`)
+      },
+      {
+        title: 'Binge-Worthy Series & Originals',
+        filter: (m) => Boolean(m.isTv)
+      },
+      {
+        title: 'Blockbuster Indian & Global Movies',
+        filter: (m) => !m.isTv
+      }
+    ],
+    filterMovies: (allMovies: Movie[]) => {
+      return allMovies.filter(m => isMovieOnPlatform(m, 'sonyliv'));
+    }
+  },
+
+  zee5: {
+    id: 'zee5',
+    name: 'ZEE5',
+    shortName: 'ZEE5',
+    tagline: 'Bollywood Blockbusters, Regional Hits & Unfiltered ZEE5 Originals',
+    description: 'Stream Hindi, Tamil, Telugu, Marathi, and Bengali movies and original web series.',
+    brandColor: '#8230C6',
+    accentBg: 'bg-gradient-to-r from-[#8230C6] to-[#D926A9]',
+    glowColor: 'rgba(130, 48, 198, 0.45)',
+    headerBg: 'bg-[#0f0617]/95',
+    bodyBg: 'bg-[#0f0617]',
+    heroBadge: 'ZEE5 ORIGINAL',
+    top10Title: 'Top 10 in India on ZEE5',
+    ctaPlayText: 'Watch Now',
+    ctaInfoText: 'Watchlist',
+    navLinks: ['Home', 'Movies', 'Web Series', 'Regional', 'My List'],
+    categoryRows: [
+      {
+        title: 'High-Octane Action & Bollywood Hits',
+        filter: (m) => /action|adventure|thriller|bollywood|hindi|uri|rrr|hanuman/i.test(`${m.title} ${m.genre}`)
+      },
+      {
+        title: 'ZEE5 Original Web Series',
+        filter: (m) => Boolean(m.isTv)
+      },
+      {
+        title: 'Top Rated Drama & Family Picks',
+        filter: (m) => /drama|family|comedy|romance/i.test(`${m.genre}`)
+      }
+    ],
+    filterMovies: (allMovies: Movie[]) => {
+      return allMovies.filter(m => isMovieOnPlatform(m, 'zee5'));
     }
   }
 };

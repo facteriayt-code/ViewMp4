@@ -2,7 +2,7 @@ import React, { useState, useEffect, useMemo, useRef } from 'react';
 import { 
   X, Play, Share2, Check, ArrowLeft, Star, Bookmark, Volume2, VolumeX,
   AlertTriangle, ExternalLink, Sparkles, Film, Clock, Tv, ChevronLeft, ChevronRight,
-  Heart, ThumbsUp, Download, HardDrive
+  Heart, ThumbsUp, Download, HardDrive, CheckCircle2, ListPlus, Users
 } from 'lucide-react';
 import { Movie, User } from '../types.ts';
 import { isTvOrSeries, getStreamRipUrl, getMovieTmdbId, getMovieImdbId, isIndianContent } from '../services/streamService.ts';
@@ -10,6 +10,14 @@ import { matchMovieInDirectory, matchMovieInGhuri, DirectoryMatchResponse, Ghuri
 import { fetchTmdbFullMovieDetails, TmdbFullMovieDetails, fetchSeasonEpisodes, TvEpisode, getUniqueEpisodeThumbnail } from '../services/watchmodeService.ts';
 import { ReportIssueModal } from './ReportIssueModal.tsx';
 import { isMovieSaved, isMovieLiked, toggleSaveMovie, toggleLikeMovie } from '../services/userLibraryService.ts';
+import {
+  isEpisodeWatched,
+  toggleEpisodeWatched,
+  markSeasonWatched,
+  getSeasonWatchedCount,
+  getNextUnwatchedEpisode,
+  subscribeToEpisodeTracker
+} from '../services/episodeTrackerService.ts';
 
 interface MovieDetailsProps {
   movie: Movie;
@@ -19,6 +27,8 @@ interface MovieDetailsProps {
   onPlay: (movie: Movie) => void;
   onMovieSelect: (movie: Movie) => void;
   onEdit: (movie: Movie) => void;
+  onAddToPlaylist?: (movie: Movie) => void;
+  onStartWatchParty?: (movie: Movie, season?: number, episode?: number) => void;
 }
 
 export const MovieDetails: React.FC<MovieDetailsProps> = ({ 
@@ -28,7 +38,9 @@ export const MovieDetails: React.FC<MovieDetailsProps> = ({
   onClose, 
   onPlay, 
   onMovieSelect, 
-  onEdit: _onEdit 
+  onEdit: _onEdit,
+  onAddToPlaylist,
+  onStartWatchParty
 }) => {
   const [copied, setCopied] = useState(false);
   const [isBookmarked, setIsBookmarked] = useState(false);
@@ -48,6 +60,11 @@ export const MovieDetails: React.FC<MovieDetailsProps> = ({
   const recsScrollRef = useRef<HTMLDivElement>(null);
 
   const [isLiked, setIsLiked] = useState(false);
+  const [trackerTick, setTrackerTick] = useState(0);
+
+  useEffect(() => {
+    return subscribeToEpisodeTracker(() => setTrackerTick((t) => t + 1));
+  }, []);
 
   // Check watchlist and like storage
   useEffect(() => {
@@ -499,6 +516,36 @@ export const MovieDetails: React.FC<MovieDetailsProps> = ({
                 {copied ? <Check className="w-4 h-4 md:w-5 md:h-5" /> : <Share2 className="w-4 h-4 md:w-5 md:h-5" />}
               </button>
 
+              {/* Add to Custom Playlist Button */}
+              {onAddToPlaylist && (
+                <button
+                  type="button"
+                  onClick={() => onAddToPlaylist(movie)}
+                  className="w-11 h-11 md:w-12 md:h-12 rounded-full flex items-center justify-center border transition-all duration-300 active:scale-95 bg-white/10 hover:bg-white/20 border-white/20 text-white backdrop-blur-md"
+                  title="Add to Custom Playlist"
+                >
+                  <ListPlus className="w-4 h-4 md:w-5 md:h-5" />
+                </button>
+              )}
+
+              {/* Watch Party Button */}
+              {onStartWatchParty && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    const nextEp = isTv
+                      ? getNextUnwatchedEpisode(movie.id, selectedSeason, currentSeasonEpisodes.length)
+                      : { season: 1, episode: 1 };
+                    onStartWatchParty(movie, nextEp.season, nextEp.episode);
+                  }}
+                  className="h-11 md:h-12 px-4 rounded-full flex items-center justify-center gap-2 border transition-all duration-300 active:scale-95 bg-red-600/90 hover:bg-red-600 border-red-400/50 text-white text-xs sm:text-sm font-semibold shadow-lg shadow-red-600/25"
+                  title="Start a synced Watch Party"
+                >
+                  <Users className="w-4 h-4" />
+                  <span className="hidden sm:inline whitespace-nowrap">Watch Party</span>
+                </button>
+              )}
+
               {/* Direct File Download (Ghuri / Plus.net.bd) or StreamRip Download */}
               <a
                 href={
@@ -556,73 +603,143 @@ export const MovieDetails: React.FC<MovieDetailsProps> = ({
       <main className="relative z-10 px-4 md:px-16 lg:px-20 pt-8 pb-32 space-y-12 bg-black">
         
         {/* TV Series Seasons & Episodes (if applicable) */}
-        {isTv && (
-          <section className="space-y-4">
-            <div className="flex items-center justify-between">
-              <h3 className="text-xl md:text-2xl font-bold tracking-tight text-white flex items-center gap-2">
-                <span>Episodes</span>
-              </h3>
+        {isTv && (() => {
+          void trackerTick;
+          const seasonStats = getSeasonWatchedCount(movie.id, selectedSeason, currentSeasonEpisodes.length);
+          const allSeasonWatched = seasonStats.watched >= currentSeasonEpisodes.length && currentSeasonEpisodes.length > 0;
+          const nextUp = getNextUnwatchedEpisode(movie.id, selectedSeason, currentSeasonEpisodes.length);
 
-              {/* Season Tabs Selector */}
-              <div className="flex items-center space-x-2 overflow-x-auto no-scrollbar py-1">
-                {Array.from({ length: seasonsCount }, (_, i) => i + 1).map((s) => (
+          return (
+            <section className="space-y-4">
+              <div className="flex flex-wrap items-center justify-between gap-3">
+                <div className="flex flex-wrap items-center gap-3">
+                  <h3 className="text-xl md:text-2xl font-bold tracking-tight text-white flex items-center gap-2">
+                    <span>Episodes</span>
+                  </h3>
+                  <span className="text-xs text-white/60 tabular-nums">
+                    {seasonStats.watched}/{seasonStats.total} watched · {seasonStats.percent}%
+                  </span>
                   <button
-                    key={s}
                     type="button"
-                    onClick={() => setSelectedSeason(s)}
-                    className={`px-3.5 py-1 rounded-full text-xs font-bold transition-all ${
-                      selectedSeason === s
-                        ? 'bg-white text-black shadow-lg scale-105'
-                        : 'bg-white/10 text-white/70 hover:bg-white/20 border border-white/10'
-                    }`}
+                    onClick={() =>
+                      markSeasonWatched(
+                        movie,
+                        selectedSeason,
+                        currentSeasonEpisodes.map((e) => e.number),
+                        !allSeasonWatched
+                      )
+                    }
+                    className="text-xs font-medium text-emerald-400 hover:text-emerald-300 transition underline underline-offset-4"
                   >
-                    Season {s}
+                    {allSeasonWatched ? 'Unmark season' : 'Mark season watched'}
                   </button>
-                ))}
-              </div>
-            </div>
+                  <button
+                    type="button"
+                    onClick={() => handlePlayAction(nextUp.season, nextUp.episode)}
+                    className="px-3 py-1 rounded-lg bg-white/10 hover:bg-white/20 text-xs font-semibold text-white transition"
+                  >
+                    Up Next: S{nextUp.season} · E{nextUp.episode}
+                  </button>
+                </div>
 
-            {/* Episode Grid */}
-            <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">
-              {currentSeasonEpisodes.map((ep) => (
+                {/* Season Tabs Selector */}
+                <div className="flex items-center space-x-2 overflow-x-auto no-scrollbar py-1">
+                  {Array.from({ length: seasonsCount }, (_, i) => i + 1).map((s) => (
+                    <button
+                      key={s}
+                      type="button"
+                      onClick={() => setSelectedSeason(s)}
+                      className={`px-3.5 py-1 rounded-full text-xs font-bold transition-all whitespace-nowrap shrink-0 ${
+                        selectedSeason === s
+                          ? 'bg-white text-black shadow-lg scale-105'
+                          : 'bg-white/10 text-white/70 hover:bg-white/20 border border-white/10'
+                      }`}
+                    >
+                      Season {s}
+                    </button>
+                  ))}
+                </div>
+              </div>
+
+              {/* Season Progress Track */}
+              <div className="h-1.5 w-full rounded-full bg-white/10 overflow-hidden">
                 <div
-                  key={ep.number}
-                  onClick={() => handlePlayAction(selectedSeason, ep.number)}
-                  className="group/ep relative rounded-xl overflow-hidden bg-[#12141c] border border-white/10 hover:border-white/30 cursor-pointer transition-all duration-300 hover:-translate-y-1 shadow-lg flex flex-col"
-                >
-                  <div className="relative aspect-video w-full overflow-hidden bg-zinc-950">
-                    <img 
-                      src={ep.thumbnail || movie.backdrop || movie.thumbnail || "https://images.unsplash.com/photo-1489599849927-2ee91cede3ba?q=80&w=1080&auto=format&fit=crop"} 
-                      alt={ep.title} 
-                      className="w-full h-full object-cover group-hover/ep:scale-105 transition-transform duration-500 brightness-90"
-                    />
-                    <div className="absolute inset-0 bg-gradient-to-t from-black/80 via-transparent to-transparent" />
-                    
-                    {/* Play Badge */}
-                    <div className="absolute inset-0 flex items-center justify-center opacity-0 group-hover/ep:opacity-100 transition-opacity">
-                      <div className="w-10 h-10 rounded-full bg-white text-black flex items-center justify-center shadow-xl">
-                        <Play className="w-4 h-4 fill-black ml-0.5" />
+                  className="h-full bg-emerald-500 transition-all duration-300"
+                  style={{ width: `${seasonStats.percent}%` }}
+                />
+              </div>
+
+              {/* Episode Grid */}
+              <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">
+                {currentSeasonEpisodes.map((ep) => {
+                  const watched = isEpisodeWatched(movie.id, selectedSeason, ep.number);
+                  return (
+                    <div
+                      key={ep.number}
+                      onClick={() => handlePlayAction(selectedSeason, ep.number)}
+                      className={`group/ep relative rounded-xl overflow-hidden bg-[#12141c] border cursor-pointer transition-all duration-300 hover:-translate-y-1 shadow-lg flex flex-col ${
+                        watched ? 'border-emerald-500/40' : 'border-white/10 hover:border-white/30'
+                      }`}
+                    >
+                      <div className="relative aspect-video w-full overflow-hidden bg-zinc-950">
+                        <img 
+                          src={ep.thumbnail || movie.backdrop || movie.thumbnail || "https://images.unsplash.com/photo-1489599849927-2ee91cede3ba?q=80&w=1080&auto=format&fit=crop"} 
+                          alt={ep.title} 
+                          className={`w-full h-full object-cover group-hover/ep:scale-105 transition-transform duration-500 ${watched ? 'brightness-75' : 'brightness-90'}`}
+                        />
+                        <div className="absolute inset-0 bg-gradient-to-t from-black/80 via-transparent to-transparent" />
+                        
+                        {/* Watched Toggle Button */}
+                        <button
+                          type="button"
+                          onClick={(e) => {
+                            e.stopPropagation();
+                            toggleEpisodeWatched(movie, selectedSeason, ep.number);
+                          }}
+                          title={watched ? 'Marked as watched (click to undo)' : 'Mark episode as watched'}
+                          className={`absolute top-2 right-2 z-10 w-8 h-8 rounded-full flex items-center justify-center transition ${
+                            watched
+                              ? 'bg-emerald-500 text-black shadow-lg'
+                              : 'bg-black/65 text-white/75 hover:bg-white hover:text-black border border-white/20'
+                          }`}
+                        >
+                          <CheckCircle2 className="w-4 h-4" />
+                        </button>
+
+                        {/* Play Badge */}
+                        <div className="absolute inset-0 flex items-center justify-center opacity-0 group-hover/ep:opacity-100 transition-opacity">
+                          <div className="w-10 h-10 rounded-full bg-white text-black flex items-center justify-center shadow-xl">
+                            <Play className="w-4 h-4 fill-black ml-0.5" />
+                          </div>
+                        </div>
+
+                        <div className="absolute bottom-2 left-2 flex items-center gap-1.5">
+                          <span className="text-[10px] font-bold text-white/80 bg-black/60 backdrop-blur-md px-2 py-0.5 rounded">
+                            {ep.duration}
+                          </span>
+                          {watched && (
+                            <span className="text-[10px] font-bold text-emerald-300 bg-black/75 px-2 py-0.5 rounded">
+                              Watched
+                            </span>
+                          )}
+                        </div>
+                      </div>
+
+                      <div className="p-3 space-y-1">
+                        <h4 className="text-sm font-bold text-white group-hover/ep:text-red-400 transition-colors truncate">
+                          {ep.number}. {ep.title}
+                        </h4>
+                        <p className="text-xs text-white/60 line-clamp-2 leading-relaxed">
+                          {ep.overview}
+                        </p>
                       </div>
                     </div>
-
-                    <div className="absolute bottom-2 left-2 text-[10px] font-bold text-white/80 bg-black/60 backdrop-blur-md px-2 py-0.5 rounded">
-                      {ep.duration}
-                    </div>
-                  </div>
-
-                  <div className="p-3 space-y-1">
-                    <h4 className="text-sm font-bold text-white group-hover/ep:text-red-400 transition-colors truncate">
-                      {ep.number}. {ep.title}
-                    </h4>
-                    <p className="text-xs text-white/60 line-clamp-2 leading-relaxed">
-                      {ep.overview}
-                    </p>
-                  </div>
-                </div>
-              ))}
-            </div>
-          </section>
-        )}
+                  );
+                })}
+              </div>
+            </section>
+          );
+        })()}
 
         {/* Characters & Cast Section ("Characters" / "Actors") */}
         {details?.cast && details.cast.length > 0 && (

@@ -37,6 +37,23 @@ import { PlatformMovieDetailsModal } from './components/PlatformMovieDetailsModa
 import { CommunityChatModal } from './components/CommunityChatModal.tsx';
 import { OfflineIndicator } from './components/OfflineIndicator.tsx';
 import { PlatformTransitionOverlay, TransitionEntity } from './components/PlatformTransitionOverlay.tsx';
+import { WatchPartyModal } from './components/WatchPartyModal.tsx';
+import { PlaylistsModal } from './components/PlaylistsModal.tsx';
+import { testFirestoreConnection } from './services/firestoreErrorHandler.ts';
+import { hydrateEpisodeProgressFromCloud } from './services/episodeTrackerService.ts';
+import { hydrateUserPlaylistsFromCloud } from './services/playlistService.ts';
+
+const VALID_PLATFORMS: PlatformId[] = [
+  'netflix',
+  'prime',
+  'disney',
+  'appletv',
+  'max',
+  'hulu',
+  'crunchyroll',
+  'sonyliv',
+  'zee5',
+];
 
 const STORAGE_KEYS = {
   HISTORY: 'gemini_stream_history',
@@ -76,6 +93,16 @@ const App: React.FC = () => {
   const [showChatModal, setShowChatModal] = useState(false);
   const [chatTab, setChatTab] = useState<'community' | 'google'>('community');
   const [bingrActiveTab, setBingrActiveTab] = useState<BingrNavTab>('home');
+  const [showWatchPartyModal, setShowWatchPartyModal] = useState(false);
+  const [watchPartyInit, setWatchPartyInit] = useState<{
+    movie?: Movie | null;
+    season?: number;
+    episode?: number;
+    roomCode?: string | null;
+  }>({});
+  const [showPlaylistsModal, setShowPlaylistsModal] = useState(false);
+  const [playlistMovieToAdd, setPlaylistMovieToAdd] = useState<Movie | null>(null);
+  const [initialPlaylistId, setInitialPlaylistId] = useState<string | null>(null);
 
   const handleJumpToSection = (sectionId: string) => {
     setTimeout(() => {
@@ -167,11 +194,11 @@ const App: React.FC = () => {
     return () => { isMounted = false; };
   }, []);
 
-  // Active Streaming Platform Replica State (Netflix, Prime Video, Disney+, Apple TV+, Max, Hulu)
+  // Active Streaming Platform Replica State (all 9 hubs)
   const [activePlatform, setActivePlatform] = useState<PlatformId | null>(() => {
     try {
       const p = new URL(window.location.href).searchParams.get('platform') as PlatformId | null;
-      if (p && ['netflix', 'prime', 'disney', 'appletv', 'max', 'hulu'].includes(p)) {
+      if (p && VALID_PLATFORMS.includes(p)) {
         return p;
       }
     } catch {}
@@ -217,7 +244,7 @@ const App: React.FC = () => {
     const handlePopState = (event: PopStateEvent) => {
       const params = new URL(window.location.href).searchParams;
       const p = params.get('platform') as PlatformId | null;
-      if (p && ['netflix', 'prime', 'disney', 'appletv', 'max', 'hulu'].includes(p)) {
+      if (p && VALID_PLATFORMS.includes(p)) {
         setActivePlatform(p);
       } else {
         setActivePlatform(null);
@@ -318,7 +345,31 @@ const App: React.FC = () => {
 
     const unsubAuth = subscribeToAuth((currentUser) => {
       setUser(currentUser);
+      if (currentUser) {
+        void hydrateEpisodeProgressFromCloud();
+        void hydrateUserPlaylistsFromCloud();
+      }
     });
+
+    // Verify Firestore connectivity & inspect Watch Party / Shared Playlist deep links on boot
+    void testFirestoreConnection();
+    void hydrateEpisodeProgressFromCloud();
+    void hydrateUserPlaylistsFromCloud();
+    try {
+      const bootParams = new URLSearchParams(window.location.search);
+      const partyCode = bootParams.get('party');
+      const sharedPlaylist = bootParams.get('playlist');
+      if (partyCode && partyCode.trim()) {
+        setWatchPartyInit({ roomCode: partyCode.trim() });
+        setShowWatchPartyModal(true);
+      } else if (sharedPlaylist && sharedPlaylist.trim()) {
+        setInitialPlaylistId(sharedPlaylist.trim());
+        setPlaylistMovieToAdd(null);
+        setShowPlaylistsModal(true);
+      }
+    } catch {
+      // ignore URL parse errors
+    }
 
     const syncCloudData = async () => {
       setIsSyncing(true);
@@ -764,13 +815,21 @@ const App: React.FC = () => {
     setShowAccountModal(true);
   };
 
+  const handleStartWatchParty = (movie?: Movie | null, season = 1, episode = 1) => {
+    setSelectedMovie(null);
+    setPlayingMovie(null);
+    setWatchPartyInit({ movie: movie || null, season, episode, roomCode: null });
+    setShowWatchPartyModal(true);
+  };
+
+  const handleOpenPlaylists = (movieToAdd?: Movie | null) => {
+    setPlaylistMovieToAdd(movieToAdd || null);
+    setInitialPlaylistId(null);
+    setShowPlaylistsModal(true);
+  };
+
   const isDedicatedReplicaActive =
-    activePlatform === 'netflix' ||
-    activePlatform === 'prime' ||
-    activePlatform === 'disney' ||
-    activePlatform === 'appletv' ||
-    activePlatform === 'hulu' ||
-    activePlatform === 'max';
+    activePlatform !== null && VALID_PLATFORMS.includes(activePlatform);
 
   return (
     <div className="min-h-screen bg-[#08080a] text-white pb-24 overflow-x-clip">
@@ -797,6 +856,8 @@ const App: React.FC = () => {
             setChatTab('google');
             setShowChatModal(true);
           }}
+          onOpenWatchParty={() => handleStartWatchParty(null)}
+          onOpenPlaylists={() => handleOpenPlaylists(null)}
           onSelectPlatform={(pid) => {
             handleSelectPlatform(pid);
           }}
@@ -891,6 +952,8 @@ const App: React.FC = () => {
             isSearchingApi={isSearchingApi}
             onSelectMovie={handleSelectMovie}
             onPlayMovie={handlePlay}
+            onOpenWatchParty={() => handleStartWatchParty(null)}
+            onOpenPlaylists={() => handleOpenPlaylists(null)}
           />
 
           {searchTerm.trim().length > 0 ? (
@@ -1022,6 +1085,8 @@ const App: React.FC = () => {
               });
             }}
             onSelectMovie={handleSelectMovie}
+            onAddToPlaylist={(m) => handleOpenPlaylists(m)}
+            onStartWatchParty={(m, s, ep) => handleStartWatchParty(m, s || 1, ep || 1)}
           />
         ) : (
           <MovieDetails 
@@ -1035,6 +1100,8 @@ const App: React.FC = () => {
             onPlay={handlePlay}
             onMovieSelect={handleSelectMovie}
             onEdit={handleEdit}
+            onAddToPlaylist={(m) => handleOpenPlaylists(m)}
+            onStartWatchParty={(m, s, ep) => handleStartWatchParty(m, s || 1, ep || 1)}
           />
         )
       )}
@@ -1054,6 +1121,7 @@ const App: React.FC = () => {
             setChatTab('google');
             setShowChatModal(true);
           }}
+          onStartWatchParty={(m, s, ep) => handleStartWatchParty(m, s, ep)}
         />
       )}
 
@@ -1149,6 +1217,59 @@ const App: React.FC = () => {
         user={user}
         onLoginClick={() => setShowLoginModal(true)}
         initialTab={chatTab}
+      />
+
+      {/* Real-Time Watch Party Rooms */}
+      <WatchPartyModal
+        isOpen={showWatchPartyModal}
+        onClose={() => {
+          setShowWatchPartyModal(false);
+          setWatchPartyInit({});
+          setBingrActiveTab('home');
+          try {
+            const url = new URL(window.location.href);
+            url.searchParams.delete('party');
+            window.history.replaceState({}, '', url.toString());
+          } catch {}
+        }}
+        user={user}
+        catalogMovies={movies}
+        initialMovie={watchPartyInit.movie || null}
+        initialSeason={watchPartyInit.season || 1}
+        initialEpisode={watchPartyInit.episode || 1}
+        initialRoomCode={watchPartyInit.roomCode || null}
+      />
+
+      {/* Custom Playlists & Collections Hub */}
+      <PlaylistsModal
+        isOpen={showPlaylistsModal}
+        onClose={() => {
+          setShowPlaylistsModal(false);
+          setPlaylistMovieToAdd(null);
+          setInitialPlaylistId(null);
+          setBingrActiveTab('home');
+          try {
+            const url = new URL(window.location.href);
+            url.searchParams.delete('playlist');
+            window.history.replaceState({}, '', url.toString());
+          } catch {}
+        }}
+        user={user}
+        catalogMovies={movies}
+        movieToAdd={playlistMovieToAdd}
+        initialPlaylistId={initialPlaylistId}
+        onPlayMovie={(m) => {
+          setShowPlaylistsModal(false);
+          handlePlay(m);
+        }}
+        onSelectMovie={(m) => {
+          setShowPlaylistsModal(false);
+          handleSelectMovie(m);
+        }}
+        onStartWatchParty={(m) => {
+          setShowPlaylistsModal(false);
+          handleStartWatchParty(m, 1, 1);
+        }}
       />
 
       {/* PWA Offline Mode Connectivity Indicator */}

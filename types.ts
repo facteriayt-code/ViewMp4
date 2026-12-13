@@ -98,3 +98,99 @@ export interface GoogleChatMessage {
   text?: string;
   formattedText?: string;
 }
+
+export interface WatchPartyRoom {
+  id: string;
+  roomCode: string;
+  hostId: string;
+  hostName: string;
+  movieId: string;
+  movieTitle: string;
+  moviePoster: string;
+  movieBackdrop: string;
+  movieGenre: string;
+  movieYear: number;
+  movieIsTv: boolean;
+  movieTmdbId?: number;
+  season: number;
+  episode: number;
+  isPlaying: boolean;
+  currentTimeSeconds: number;
+  serverId: string;
+  allowGuestControl: boolean;
+  createdAt: number;
+  updatedAt: number;
+}
+
+export interface WatchPartyMessage {
+  id: string;
+  senderId: string;
+  senderName: string;
+  senderAvatar?: string;
+  text: string;
+  isSystem?: boolean;
+  createdAt: number;
+}
+
+export interface WatchPartyReaction {
+  id: string;
+  senderId: string;
+  senderName: string;
+  emoji: string;
+  createdAt: number;
+}
+
+export interface WatchPartyParticipant {
+  id: string;
+  userId: string;
+  name: string;
+  avatar?: string;
+  isHost: boolean;
+  lastSeenAt: number;
+}
+
+export interface PlaylistMovieItem {
+  id: string;
+  title: string;
+  thumbnail: string;
+  backdrop?: string;
+  year: number;
+  genre: string;
+  isTv?: boolean;
+  tmdbId?: number;
+  userRating?: number;
+  addedAt: number;
+}
+
+export interface CustomPlaylist {
+  id: string;
+  title: string;
+  description: string;
+  creatorId: string;
+  creatorName: string;
+  isPublic: boolean;
+  accentColor: string;
+  coverPoster?: string;
+  items: PlaylistMovieItem[];
+  createdAt: number;
+  updatedAt: number;
+}
+
+export interface WatchedEpisodeEntry {
+  season: number;
+  episode: number;
+  watchedAt: number;
+  progressPercent?: number;
+}
+
+export interface ShowEpisodeProgress {
+  showId: string;
+  showTitle: string;
+  poster?: string;
+  watchedKeys: string[]; // e.g. ["S1E1", "S1E2"]
+  lastSeason: number;
+  lastEpisode: number;
+  totalSeasons?: number;
+  updatedAt: number;
+}
+

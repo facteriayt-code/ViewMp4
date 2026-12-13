@@ -5,17 +5,17 @@
       "description": "A streaming film or community video broadcast with metadata.",
       "type": "object",
       "properties": {
-        "title": { "type": "string" },
-        "description": { "type": "string" },
-        "thumbnail": { "type": "string" },
-        "video_url": { "type": "string" },
-        "genre": { "type": "string" },
+        "title": { "type": "string", "maxLength": 200 },
+        "description": { "type": "string", "maxLength": 2000 },
+        "thumbnail": { "type": "string", "maxLength": 1000 },
+        "video_url": { "type": "string", "maxLength": 1000 },
+        "genre": { "type": "string", "maxLength": 120 },
         "year": { "type": "number" },
-        "rating": { "type": "string" },
+        "rating": { "type": "string", "maxLength": 32 },
         "views": { "type": "number" },
         "is_user_uploaded": { "type": "boolean" },
-        "uploader_id": { "type": "string" },
-        "uploader_name": { "type": "string" },
+        "uploader_id": { "type": "string", "maxLength": 128 },
+        "uploader_name": { "type": "string", "maxLength": 100 },
         "created_at": { "type": "string", "format": "date-time" }
       },
       "required": ["title", "thumbnail", "video_url"]
@@ -25,14 +25,127 @@
       "description": "A community live stream chat message connected for all users with 12-hour auto-expiration.",
       "type": "object",
       "properties": {
-        "senderId": { "type": "string" },
-        "senderName": { "type": "string" },
-        "senderAvatar": { "type": "string" },
-        "text": { "type": "string" },
+        "senderId": { "type": "string", "maxLength": 128 },
+        "senderName": { "type": "string", "maxLength": 80 },
+        "senderAvatar": { "type": "string", "maxLength": 600 },
+        "text": { "type": "string", "maxLength": 1000 },
         "createdAt": { "type": "number" },
         "expiresAt": { "type": "number" }
       },
       "required": ["senderId", "senderName", "text", "createdAt", "expiresAt"]
+    },
+    "WatchPartyRoom": {
+      "title": "WatchPartyRoom",
+      "description": "Synchronized watch party room holding shared playback, episode, and movie state.",
+      "type": "object",
+      "properties": {
+        "roomCode": { "type": "string", "maxLength": 32, "pattern": "^[A-Z0-9\\-]+$" },
+        "hostId": { "type": "string", "maxLength": 128 },
+        "hostName": { "type": "string", "maxLength": 80 },
+        "movieId": { "type": "string", "maxLength": 128 },
+        "movieTitle": { "type": "string", "maxLength": 200 },
+        "moviePoster": { "type": "string", "maxLength": 1000 },
+        "movieBackdrop": { "type": "string", "maxLength": 1000 },
+        "movieGenre": { "type": "string", "maxLength": 120 },
+        "movieYear": { "type": "number" },
+        "movieIsTv": { "type": "boolean" },
+        "movieTmdbId": { "type": "number" },
+        "season": { "type": "number" },
+        "episode": { "type": "number" },
+        "isPlaying": { "type": "boolean" },
+        "currentTimeSeconds": { "type": "number" },
+        "serverId": { "type": "string", "maxLength": 64 },
+        "allowGuestControl": { "type": "boolean" },
+        "createdAt": { "type": "number" },
+        "updatedAt": { "type": "number" }
+      },
+      "required": [
+        "roomCode",
+        "hostId",
+        "hostName",
+        "movieId",
+        "movieTitle",
+        "season",
+        "episode",
+        "isPlaying",
+        "currentTimeSeconds",
+        "allowGuestControl",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "WatchPartyMessage": {
+      "title": "WatchPartyMessage",
+      "description": "Live chat message inside a Watch Party room.",
+      "type": "object",
+      "properties": {
+        "senderId": { "type": "string", "maxLength": 128 },
+        "senderName": { "type": "string", "maxLength": 80 },
+        "senderAvatar": { "type": "string", "maxLength": 600 },
+        "text": { "type": "string", "maxLength": 600 },
+        "isSystem": { "type": "boolean" },
+        "createdAt": { "type": "number" }
+      },
+      "required": ["senderId", "senderName", "text", "createdAt"]
+    },
+    "WatchPartyReaction": {
+      "title": "WatchPartyReaction",
+      "description": "Live floating emoji reaction inside a Watch Party room.",
+      "type": "object",
+      "properties": {
+        "senderId": { "type": "string", "maxLength": 128 },
+        "senderName": { "type": "string", "maxLength": 80 },
+        "emoji": { "type": "string", "maxLength": 16 },
+        "createdAt": { "type": "number" }
+      },
+      "required": ["senderId", "senderName", "emoji", "createdAt"]
+    },
+    "WatchPartyParticipant": {
+      "title": "WatchPartyParticipant",
+      "description": "Presence record for a participant currently inside a Watch Party room.",
+      "type": "object",
+      "properties": {
+        "userId": { "type": "string", "maxLength": 128 },
+        "name": { "type": "string", "maxLength": 80 },
+        "avatar": { "type": "string", "maxLength": 600 },
+        "isHost": { "type": "boolean" },
+        "lastSeenAt": { "type": "number" }
+      },
+      "required": ["userId", "name", "isHost", "lastSeenAt"]
+    },
+    "CustomPlaylist": {
+      "title": "CustomPlaylist",
+      "description": "User-curated movie and series playlist/collection shareable via link.",
+      "type": "object",
+      "properties": {
+        "title": { "type": "string", "maxLength": 100 },
+        "description": { "type": "string", "maxLength": 400 },
+        "creatorId": { "type": "string", "maxLength": 128 },
+        "creatorName": { "type": "string", "maxLength": 80 },
+        "isPublic": { "type": "boolean" },
+        "accentColor": { "type": "string", "maxLength": 32 },
+        "coverPoster": { "type": "string", "maxLength": 1000 },
+        "items": { "type": "array" },
+        "createdAt": { "type": "number" },
+        "updatedAt": { "type": "number" }
+      },
+      "required": ["title", "creatorId", "creatorName", "isPublic", "items", "createdAt", "updatedAt"]
+    },
+    "ShowEpisodeProgress": {
+      "title": "ShowEpisodeProgress",
+      "description": "Per-user episode watch completion tracker for a series.",
+      "type": "object",
+      "properties": {
+        "showId": { "type": "string", "maxLength": 128 },
+        "showTitle": { "type": "string", "maxLength": 200 },
+        "poster": { "type": "string", "maxLength": 1000 },
+        "watchedKeys": { "type": "array" },
+        "lastSeason": { "type": "number" },
+        "lastEpisode": { "type": "number" },
+        "totalSeasons": { "type": "number" },
+        "updatedAt": { "type": "number" }
+      },
+      "required": ["showId", "showTitle", "watchedKeys", "lastSeason", "lastEpisode", "updatedAt"]
     }
   },
   "firestore": {
@@ -43,6 +156,30 @@
     "/messages/{messageId}": {
       "schema": "ChatMessage",
       "description": "Collection of real-time community chat messages that expire and delete within 12 hours."
+    },
+    "/watch_parties/{roomId}": {
+      "schema": "WatchPartyRoom",
+      "description": "Active Watch Party rooms synchronized across participants."
+    },
+    "/watch_parties/{roomId}/messages/{messageId}": {
+      "schema": "WatchPartyMessage",
+      "description": "Real-time chat messages inside a specific Watch Party room."
+    },
+    "/watch_parties/{roomId}/reactions/{reactionId}": {
+      "schema": "WatchPartyReaction",
+      "description": "Live emoji reactions broadcast to Watch Party participants."
+    },
+    "/watch_parties/{roomId}/participants/{participantId}": {
+      "schema": "WatchPartyParticipant",
+      "description": "Active viewers present in a Watch Party room."
+    },
+    "/playlists/{playlistId}": {
+      "schema": "CustomPlaylist",
+      "description": "User-created custom movie and series collections."
+    },
+    "/users/{userId}/episodeProgress/{showId}": {
+      "schema": "ShowEpisodeProgress",
+      "description": "Per-user episode completion progress synchronized across devices."
     }
   }
 }

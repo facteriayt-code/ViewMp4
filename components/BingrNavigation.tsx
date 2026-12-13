@@ -1,9 +1,9 @@
 import React, { useState } from 'react';
-import { Home, Dices, Sparkles, Tv, User as UserIcon, Clapperboard, MessageSquare } from 'lucide-react';
+import { Home, Dices, Sparkles, Tv, User as UserIcon, Clapperboard, MessageSquare, Users, ListMusic } from 'lucide-react';
 import { User } from '../types.ts';
 import { PlatformId } from '../services/platformCatalog.ts';
 
-export type BingrNavTab = 'home' | 'directory' | 'search' | 'random' | 'recommendations' | 'hubs' | 'account';
+export type BingrNavTab = 'home' | 'directory' | 'search' | 'random' | 'recommendations' | 'watchparty' | 'playlists' | 'hubs' | 'account';
 
 interface BingrNavigationProps {
   activeTab: BingrNavTab;
@@ -16,6 +16,8 @@ interface BingrNavigationProps {
   onOpenDirectory?: () => void;
   onOpenChat?: () => void;
   onOpenGoogleChat?: () => void;
+  onOpenWatchParty?: () => void;
+  onOpenPlaylists?: () => void;
   onSelectPlatform?: (platform: PlatformId) => void;
   onGoHome: () => void;
 }
@@ -28,6 +30,8 @@ export const BingrNavigation: React.FC<BingrNavigationProps> = ({
   onOpenRecommendations,
   onOpenAccount,
   onOpenChat,
+  onOpenWatchParty,
+  onOpenPlaylists,
   onSelectPlatform,
   onGoHome
 }) => {
@@ -44,6 +48,32 @@ export const BingrNavigation: React.FC<BingrNavigationProps> = ({
         onGoHome();
       }
     },
+    ...(onOpenWatchParty
+      ? [
+          {
+            id: 'watchparty' as BingrNavTab,
+            label: 'Watch Party',
+            icon: Users,
+            onClick: () => {
+              onTabChange('watchparty');
+              onOpenWatchParty();
+            }
+          }
+        ]
+      : []),
+    ...(onOpenPlaylists
+      ? [
+          {
+            id: 'playlists' as BingrNavTab,
+            label: 'Playlists',
+            icon: ListMusic,
+            onClick: () => {
+              onTabChange('playlists');
+              onOpenPlaylists();
+            }
+          }
+        ]
+      : []),
     {
       id: 'random' as BingrNavTab,
       label: 'Random Pick',
@@ -159,7 +189,7 @@ export const BingrNavigation: React.FC<BingrNavigationProps> = ({
 
         {/* Streaming Hubs Flyout */}
         {showHubsFlyout && (
-          <div className="absolute left-20 bottom-20 w-52 bg-[#111114]/98 backdrop-blur-2xl border border-white/15 rounded-2xl shadow-2xl p-1.5 z-[70] space-y-0.5">
+          <div className="absolute left-20 bottom-16 w-52 bg-[#111114]/98 backdrop-blur-2xl border border-white/15 rounded-2xl shadow-2xl p-1.5 z-[70] space-y-0.5 max-h-[75vh] overflow-y-auto">
             <div className="px-3 py-1.5 text-[11px] font-semibold text-white/45 border-b border-white/10 mb-1">
               Streaming Hubs
             </div>
@@ -169,7 +199,10 @@ export const BingrNavigation: React.FC<BingrNavigationProps> = ({
               { id: 'disney' as PlatformId, name: 'JioHotstar', color: '#E11D74' },
               { id: 'appletv' as PlatformId, name: 'Apple TV+', color: '#FFFFFF' },
               { id: 'max' as PlatformId, name: 'Max', color: '#7B2CBF' },
-              { id: 'hulu' as PlatformId, name: 'Hulu', color: '#1CE783' }
+              { id: 'hulu' as PlatformId, name: 'Hulu', color: '#1CE783' },
+              { id: 'crunchyroll' as PlatformId, name: 'Crunchyroll', color: '#F47521' },
+              { id: 'sonyliv' as PlatformId, name: 'SonyLIV', color: '#F59E0B' },
+              { id: 'zee5' as PlatformId, name: 'ZEE5', color: '#8230C6' }
             ].map((p) => (
               <button
                 key={p.id}
@@ -212,10 +245,10 @@ export const BingrNavigation: React.FC<BingrNavigationProps> = ({
       </aside>
 
       {/* Mobile Minimal Floating Bottom Dock */}
-      <div className="md:hidden fixed bottom-3 left-1/2 -translate-x-1/2 z-[60] w-[92%] max-w-sm">
-        <div className="flex items-center justify-around h-14 bg-[#101014]/92 backdrop-blur-2xl border border-white/12 px-2 rounded-2xl shadow-[0_12px_36px_rgba(0,0,0,0.85)]">
+      <div className="md:hidden fixed bottom-3 left-1/2 -translate-x-1/2 z-[60] w-[94%] max-w-md">
+        <div className="flex items-center justify-around h-14 bg-[#101014]/92 backdrop-blur-2xl border border-white/12 px-1.5 rounded-2xl shadow-[0_12px_36px_rgba(0,0,0,0.85)]">
           {navItems
-            .filter((item) => item.id !== 'hubs')
+            .filter((item) => item.id !== 'hubs' && item.id !== 'random')
             .map((item) => {
               const Icon = item.icon;
               const isActive = activeTab === item.id;
@@ -225,7 +258,7 @@ export const BingrNavigation: React.FC<BingrNavigationProps> = ({
                   key={item.id}
                   type="button"
                   onClick={item.onClick}
-                  className={`flex flex-col items-center justify-center min-w-[56px] h-11 rounded-xl transition-all active:scale-95 ${
+                  className={`flex flex-col items-center justify-center min-w-[54px] h-11 rounded-xl transition-all active:scale-95 ${
                     isActive ? 'text-white bg-white/[0.1]' : 'text-white/50 hover:text-white/80'
                   }`}
                   title={item.label}
@@ -239,8 +272,8 @@ export const BingrNavigation: React.FC<BingrNavigationProps> = ({
                   ) : (
                     <Icon className={`w-4.5 h-4.5 ${isActive ? 'stroke-[2.2]' : ''}`} />
                   )}
-                  <span className="text-[10px] font-medium mt-0.5 leading-none">
-                    {item.id === 'random' ? 'Random' : item.label}
+                  <span className="text-[10px] font-medium mt-0.5 leading-none whitespace-nowrap">
+                    {item.id === 'watchparty' ? 'Party' : item.label}
                   </span>
                 </button>
               );

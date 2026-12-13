@@ -83,3 +83,37 @@ export const HuluLogo: React.FC<LogoProps> = ({ className = 'h-7' }) => (
     </span>
   </div>
 );
+
+export const CrunchyrollLogo: React.FC<LogoProps> = ({ className = 'h-7' }) => (
+  <div className={`flex items-center gap-1.5 select-none ${className}`}>
+    <svg viewBox="0 0 32 32" fill="none" className="w-6 h-6 shrink-0">
+      <circle cx="16" cy="16" r="14" fill="#F47521" />
+      <circle cx="17.5" cy="16" r="9" fill="#000000" />
+      <circle cx="20" cy="14" r="5" fill="#F47521" />
+    </svg>
+    <span className="font-extrabold text-[#F47521] text-base sm:text-lg tracking-tight whitespace-nowrap">
+      crunchyroll
+    </span>
+  </div>
+);
+
+export const SonyLivLogo: React.FC<LogoProps> = ({ className = 'h-7' }) => (
+  <div className={`flex items-center gap-1 select-none ${className}`}>
+    <span className="font-semibold text-white/90 text-sm sm:text-base tracking-tight">Sony</span>
+    <span className="font-black text-base sm:text-lg tracking-tight bg-gradient-to-r from-[#38bdf8] via-[#a855f7] to-[#f59e0b] bg-clip-text text-transparent">
+      LIV
+    </span>
+  </div>
+);
+
+export const Zee5Logo: React.FC<LogoProps> = ({ className = 'h-7' }) => (
+  <div className={`flex items-center gap-1.5 select-none ${className}`}>
+    <span className="w-6 h-6 rounded-full border-2 border-[#a855f7] bg-gradient-to-br from-[#8230C6] to-[#1a0b2e] flex items-center justify-center text-[10px] font-black text-white shrink-0">
+      Z5
+    </span>
+    <span className="font-black text-white text-base sm:text-lg tracking-wider whitespace-nowrap">
+      ZEE5
+    </span>
+  </div>
+);
+

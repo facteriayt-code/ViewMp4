@@ -1,7 +1,7 @@
 import React, { useState, useEffect, useRef, useMemo } from 'react';
 import { 
   Play, Plus, Check, X, Star, Share2, 
-  Sparkles, Clock, Tv, ThumbsUp, Heart, CheckCircle2, Volume2, Film, ChevronDown
+  Sparkles, Clock, Tv, ThumbsUp, Heart, CheckCircle2, Volume2, Film, ChevronDown, ListPlus, Users
 } from 'lucide-react';
 import { Movie } from '../types.ts';
 import { PlatformId, PLATFORMS } from '../services/platformCatalog.ts';
@@ -14,6 +14,12 @@ import {
   getUniqueEpisodeThumbnail
 } from '../services/watchmodeService.ts';
 import { isMovieSaved, isMovieLiked, toggleSaveMovie, toggleLikeMovie } from '../services/userLibraryService.ts';
+import {
+  isEpisodeWatched,
+  toggleEpisodeWatched,
+  getSeasonWatchedCount,
+  subscribeToEpisodeTracker
+} from '../services/episodeTrackerService.ts';
 
 interface PlatformMovieDetailsModalProps {
   movie: Movie;
@@ -22,6 +28,8 @@ interface PlatformMovieDetailsModalProps {
   onClose: () => void;
   onPlay: (movie: Movie, season?: number, episode?: number) => void;
   onSelectMovie: (movie: Movie) => void;
+  onAddToPlaylist?: (movie: Movie) => void;
+  onStartWatchParty?: (movie: Movie, season?: number, episode?: number) => void;
 }
 
 export const PlatformMovieDetailsModal: React.FC<PlatformMovieDetailsModalProps> = ({
@@ -30,7 +38,9 @@ export const PlatformMovieDetailsModal: React.FC<PlatformMovieDetailsModalProps>
   allMovies,
   onClose,
   onPlay,
-  onSelectMovie
+  onSelectMovie,
+  onAddToPlaylist,
+  onStartWatchParty
 }) => {
   const [isSaved, setIsSaved] = useState(false);
   const [isLiked, setIsLiked] = useState(false);
@@ -50,6 +60,11 @@ export const PlatformMovieDetailsModal: React.FC<PlatformMovieDetailsModalProps>
     }));
   });
   const [isLoadingEpisodes, setIsLoadingEpisodes] = useState(false);
+  const [trackerTick, setTrackerTick] = useState(0);
+
+  useEffect(() => {
+    return subscribeToEpisodeTracker(() => setTrackerTick((t) => t + 1));
+  }, []);
 
   // Sync saved and liked state with userLibraryService
   useEffect(() => {
@@ -390,43 +405,67 @@ export const PlatformMovieDetailsModal: React.FC<PlatformMovieDetailsModalProps>
                   )}
 
                   <div className={`space-y-2.5 transition-opacity duration-200 ${isLoadingEpisodes ? 'opacity-60' : 'opacity-100'}`}>
-                    {episodes.map(ep => (
-                      <div
-                        key={`${selectedSeason}-${ep.number}`}
-                        onClick={() => handlePlayEpisode(ep.number)}
-                        className="flex flex-col sm:flex-row sm:items-center p-3 rounded-xl bg-white/[0.04] hover:bg-white/[0.08] border border-white/5 hover:border-white/15 transition cursor-pointer group"
-                      >
-                        <div className="flex items-center space-x-3 sm:space-x-4">
-                          <span className="text-sm font-bold text-gray-400 w-5 text-center shrink-0">
-                            {ep.number}
-                          </span>
-                          <div className="relative w-28 sm:w-36 aspect-video rounded-lg overflow-hidden shrink-0 bg-zinc-900">
-                            <img
-                              src={ep.thumbnail || movie.backdrop || movie.thumbnail || "https://images.unsplash.com/photo-1489599849927-2ee91cede3ba?q=80&w=600&auto=format&fit=crop"}
-                              alt={ep.title}
-                              className="w-full h-full object-cover group-hover:scale-105 transition duration-300"
-                            />
-                            <div className="absolute inset-0 bg-black/40 opacity-0 group-hover:opacity-100 transition flex items-center justify-center">
-                              <Play className="w-6 h-6 fill-white text-white drop-shadow-md" />
-                            </div>
-                            <span className="absolute bottom-1 right-1 bg-black/80 text-[10px] px-1 rounded text-gray-300 font-mono">
-                              {ep.duration}
+                    {episodes.map(ep => {
+                      void trackerTick;
+                      const watched = isEpisodeWatched(movie.id, selectedSeason, ep.number);
+                      return (
+                        <div
+                          key={`${selectedSeason}-${ep.number}`}
+                          onClick={() => handlePlayEpisode(ep.number)}
+                          className={`flex flex-col sm:flex-row sm:items-center p-3 rounded-xl border transition cursor-pointer group ${
+                            watched
+                              ? 'bg-emerald-950/20 hover:bg-emerald-950/35 border-emerald-500/30'
+                              : 'bg-white/[0.04] hover:bg-white/[0.08] border-white/5 hover:border-white/15'
+                          }`}
+                        >
+                          <div className="flex items-center space-x-3 sm:space-x-4">
+                            <span className="text-sm font-bold text-gray-400 w-5 text-center shrink-0 tabular-nums">
+                              {ep.number}
                             </span>
+                            <div className="relative w-28 sm:w-36 aspect-video rounded-lg overflow-hidden shrink-0 bg-zinc-900">
+                              <img
+                                src={ep.thumbnail || movie.backdrop || movie.thumbnail || "https://images.unsplash.com/photo-1489599849927-2ee91cede3ba?q=80&w=600&auto=format&fit=crop"}
+                                alt={ep.title}
+                                className="w-full h-full object-cover group-hover:scale-105 transition duration-300"
+                              />
+                              <div className="absolute inset-0 bg-black/40 opacity-0 group-hover:opacity-100 transition flex items-center justify-center">
+                                <Play className="w-6 h-6 fill-white text-white drop-shadow-md" />
+                              </div>
+                              <span className="absolute bottom-1 right-1 bg-black/80 text-[10px] px-1 rounded text-gray-300 font-mono">
+                                {ep.duration}
+                              </span>
+                            </div>
                           </div>
-                        </div>
 
-                        <div className="mt-2 sm:mt-0 sm:ml-4 min-w-0 flex-1">
-                          <div className="flex items-center justify-between">
-                            <h4 className="text-xs sm:text-sm font-bold text-white group-hover:text-red-400 transition truncate">
-                              {ep.title}
-                            </h4>
+                          <div className="mt-2 sm:mt-0 sm:ml-4 min-w-0 flex-1">
+                            <div className="flex items-center justify-between gap-2">
+                              <h4 className="text-xs sm:text-sm font-bold text-white group-hover:text-red-400 transition truncate">
+                                {ep.title}
+                              </h4>
+                              <button
+                                type="button"
+                                onClick={(e) => {
+                                  e.stopPropagation();
+                                  toggleEpisodeWatched(movie, selectedSeason, ep.number);
+                                }}
+                                title={watched ? 'Marked as watched' : 'Mark episode watched'}
+                                className={`px-2 py-1 rounded-md text-[10px] font-semibold flex items-center gap-1 shrink-0 transition ${
+                                  watched
+                                    ? 'bg-emerald-500/20 text-emerald-300 border border-emerald-500/35'
+                                    : 'bg-white/[0.06] text-white/60 hover:text-white border border-white/10'
+                                }`}
+                              >
+                                <CheckCircle2 className="w-3 h-3" />
+                                <span>{watched ? 'Watched' : 'Mark'}</span>
+                              </button>
+                            </div>
+                            <p className="text-[11px] sm:text-xs text-gray-400 line-clamp-2 mt-1">
+                              {ep.overview}
+                            </p>
                           </div>
-                          <p className="text-[11px] sm:text-xs text-gray-400 line-clamp-2 mt-1">
-                            {ep.overview}
-                          </p>
                         </div>
-                      </div>
-                    ))}
+                      );
+                    })}
                   </div>
                 </div>
               )}
@@ -628,27 +667,48 @@ export const PlatformMovieDetailsModal: React.FC<PlatformMovieDetailsModalProps>
                   )}
 
                   <div className={`grid grid-cols-1 sm:grid-cols-2 gap-3 transition-opacity duration-200 ${isLoadingEpisodes ? 'opacity-60' : 'opacity-100'}`}>
-                    {episodes.map(ep => (
-                      <div
-                        key={`${selectedSeason}-${ep.number}`}
-                        onClick={() => handlePlayEpisode(ep.number)}
-                        className="flex p-3 rounded-lg bg-[#121c2d] hover:bg-[#19273f] border border-[#00a8e1]/20 transition cursor-pointer group"
-                      >
-                        <div className="relative w-28 aspect-video rounded overflow-hidden shrink-0 bg-black mr-3">
-                          <img src={ep.thumbnail || movie.backdrop || movie.thumbnail || "https://images.unsplash.com/photo-1489599849927-2ee91cede3ba?q=80&w=600&auto=format&fit=crop"} alt={ep.title} className="w-full h-full object-cover group-hover:scale-105 transition" />
-                          <div className="absolute inset-0 bg-black/40 flex items-center justify-center opacity-0 group-hover:opacity-100 transition">
-                            <Play className="w-5 h-5 fill-white text-white" />
+                    {episodes.map(ep => {
+                      void trackerTick;
+                      const watched = isEpisodeWatched(movie.id, selectedSeason, ep.number);
+                      return (
+                        <div
+                          key={`${selectedSeason}-${ep.number}`}
+                          onClick={() => handlePlayEpisode(ep.number)}
+                          className={`flex p-3 rounded-lg border transition cursor-pointer group ${
+                            watched
+                              ? 'bg-emerald-950/25 hover:bg-emerald-950/40 border-emerald-500/35'
+                              : 'bg-[#121c2d] hover:bg-[#19273f] border-[#00a8e1]/20'
+                          }`}
+                        >
+                          <div className="relative w-28 aspect-video rounded overflow-hidden shrink-0 bg-black mr-3">
+                            <img src={ep.thumbnail || movie.backdrop || movie.thumbnail || "https://images.unsplash.com/photo-1489599849927-2ee91cede3ba?q=80&w=600&auto=format&fit=crop"} alt={ep.title} className="w-full h-full object-cover group-hover:scale-105 transition" />
+                            <div className="absolute inset-0 bg-black/40 flex items-center justify-center opacity-0 group-hover:opacity-100 transition">
+                              <Play className="w-5 h-5 fill-white text-white" />
+                            </div>
+                          </div>
+                          <div className="min-w-0 flex-1">
+                            <div className="flex items-center justify-between gap-2">
+                              <h4 className="text-xs font-bold text-white group-hover:text-[#00a8e1] transition truncate">
+                                {ep.number}. {ep.title}
+                              </h4>
+                              <button
+                                type="button"
+                                onClick={(e) => {
+                                  e.stopPropagation();
+                                  toggleEpisodeWatched(movie, selectedSeason, ep.number);
+                                }}
+                                title={watched ? 'Watched' : 'Mark watched'}
+                                className={`shrink-0 ${watched ? 'text-emerald-400' : 'text-white/40 hover:text-white'}`}
+                              >
+                                <CheckCircle2 className="w-4 h-4" />
+                              </button>
+                            </div>
+                            <span className="text-[10px] text-gray-400 font-mono">{ep.duration}</span>
+                            <p className="text-[11px] text-gray-300 line-clamp-2 mt-1">{ep.overview}</p>
                           </div>
                         </div>
-                        <div className="min-w-0 flex-1">
-                          <h4 className="text-xs font-bold text-white group-hover:text-[#00a8e1] transition truncate">
-                            {ep.number}. {ep.title}
-                          </h4>
-                          <span className="text-[10px] text-gray-400 font-mono">{ep.duration}</span>
-                          <p className="text-[11px] text-gray-300 line-clamp-2 mt-1">{ep.overview}</p>
-                        </div>
-                      </div>
-                    ))}
+                      );
+                    })}
                   </div>
                 </div>
               )}
@@ -804,27 +864,48 @@ export const PlatformMovieDetailsModal: React.FC<PlatformMovieDetailsModalProps>
                   )}
 
                   <div className={`grid grid-cols-1 sm:grid-cols-2 gap-3 transition-opacity duration-200 ${isLoadingEpisodes ? 'opacity-60' : 'opacity-100'}`}>
-                    {episodes.map(ep => (
-                      <div
-                        key={`${selectedSeason}-${ep.number}`}
-                        onClick={() => handlePlayEpisode(ep.number)}
-                        className="flex p-3 rounded-xl bg-white/[0.04] hover:bg-white/[0.08] border border-white/10 transition cursor-pointer group"
-                      >
-                        <div className="relative w-28 aspect-video rounded-lg overflow-hidden shrink-0 bg-zinc-900 mr-3">
-                          <img src={ep.thumbnail || movie.backdrop || movie.thumbnail || "https://images.unsplash.com/photo-1489599849927-2ee91cede3ba?q=80&w=600&auto=format&fit=crop"} alt={ep.title} className="w-full h-full object-cover" />
-                          <div className="absolute inset-0 bg-black/40 flex items-center justify-center opacity-0 group-hover:opacity-100 transition">
-                            <Play className="w-5 h-5 fill-white text-white" />
+                    {episodes.map(ep => {
+                      void trackerTick;
+                      const watched = isEpisodeWatched(movie.id, selectedSeason, ep.number);
+                      return (
+                        <div
+                          key={`${selectedSeason}-${ep.number}`}
+                          onClick={() => handlePlayEpisode(ep.number)}
+                          className={`flex p-3 rounded-xl border transition cursor-pointer group ${
+                            watched
+                              ? 'bg-emerald-950/25 hover:bg-emerald-950/40 border-emerald-500/35'
+                              : 'bg-white/[0.04] hover:bg-white/[0.08] border-white/10'
+                          }`}
+                        >
+                          <div className="relative w-28 aspect-video rounded-lg overflow-hidden shrink-0 bg-zinc-900 mr-3">
+                            <img src={ep.thumbnail || movie.backdrop || movie.thumbnail || "https://images.unsplash.com/photo-1489599849927-2ee91cede3ba?q=80&w=600&auto=format&fit=crop"} alt={ep.title} className="w-full h-full object-cover" />
+                            <div className="absolute inset-0 bg-black/40 flex items-center justify-center opacity-0 group-hover:opacity-100 transition">
+                              <Play className="w-5 h-5 fill-white text-white" />
+                            </div>
+                          </div>
+                          <div className="min-w-0 flex-1">
+                            <div className="flex items-center justify-between gap-2">
+                              <h4 className="text-xs font-bold text-white group-hover:text-cyan-400 transition truncate">
+                                {ep.number}. {ep.title}
+                              </h4>
+                              <button
+                                type="button"
+                                onClick={(e) => {
+                                  e.stopPropagation();
+                                  toggleEpisodeWatched(movie, selectedSeason, ep.number);
+                                }}
+                                title={watched ? 'Watched' : 'Mark watched'}
+                                className={`shrink-0 ${watched ? 'text-emerald-400' : 'text-white/40 hover:text-white'}`}
+                              >
+                                <CheckCircle2 className="w-4 h-4" />
+                              </button>
+                            </div>
+                            <span className="text-[10px] text-gray-400">{ep.duration}</span>
+                            <p className="text-[11px] text-gray-400 line-clamp-2 mt-1">{ep.overview}</p>
                           </div>
                         </div>
-                        <div className="min-w-0 flex-1">
-                          <h4 className="text-xs font-bold text-white group-hover:text-cyan-400 transition truncate">
-                            {ep.number}. {ep.title}
-                          </h4>
-                          <span className="text-[10px] text-gray-400">{ep.duration}</span>
-                          <p className="text-[11px] text-gray-400 line-clamp-2 mt-1">{ep.overview}</p>
-                        </div>
-                      </div>
-                    ))}
+                      );
+                    })}
                   </div>
                 </div>
               )}
@@ -841,18 +922,45 @@ export const PlatformMovieDetailsModal: React.FC<PlatformMovieDetailsModalProps>
   const isApple = platformId === 'appletv';
   const isMax = platformId === 'max';
   const isHulu = platformId === 'hulu';
+  const isCrunchyroll = platformId === 'crunchyroll';
+  const isSonyLiv = platformId === 'sonyliv';
+  const isZee5 = platformId === 'zee5';
 
-  const brandAccentBg = isApple 
-    ? 'bg-white hover:bg-gray-200 text-black' 
-    : isMax 
-      ? 'bg-gradient-to-r from-purple-600 to-indigo-600 hover:from-purple-500 hover:to-indigo-500 text-white' 
-      : 'bg-[#1ce783] hover:bg-[#18cc74] text-black font-black';
+  const brandAccentBg = isApple
+    ? 'bg-white hover:bg-gray-200 text-black'
+    : isMax
+      ? 'bg-gradient-to-r from-purple-600 to-indigo-600 hover:from-purple-500 hover:to-indigo-500 text-white'
+      : isCrunchyroll
+        ? 'bg-[#F47521] hover:bg-[#ff8533] text-black font-black'
+        : isSonyLiv
+          ? 'bg-gradient-to-r from-amber-400 to-orange-500 hover:brightness-110 text-black font-black'
+          : isZee5
+            ? 'bg-[#8230C6] hover:bg-[#9333ea] text-white font-black'
+            : 'bg-[#1ce783] hover:bg-[#18cc74] text-black font-black';
 
-  const brandPillBadge = isApple 
-    ? 'Apple Original' 
-    : isMax 
-      ? 'Max Original' 
-      : 'Hulu Original';
+  const brandPillBadge = isApple
+    ? 'Apple Original'
+    : isMax
+      ? 'Max Original'
+      : isCrunchyroll
+        ? 'Crunchyroll Anime'
+        : isSonyLiv
+          ? 'SonyLIV Exclusive'
+          : isZee5
+            ? 'ZEE5 Original'
+            : 'Hulu Original';
+
+  const modalSurfaceBg = isApple
+    ? 'bg-[#161617]'
+    : isMax
+      ? 'bg-[#0d081f]'
+      : isCrunchyroll
+        ? 'bg-[#141519]'
+        : isSonyLiv
+          ? 'bg-[#0d0f16]'
+          : isZee5
+            ? 'bg-[#140821]'
+            : 'bg-[#0b0c0e]';
 
   return (
     <div 
@@ -860,9 +968,7 @@ export const PlatformMovieDetailsModal: React.FC<PlatformMovieDetailsModalProps>
       onClick={onClose}
     >
       <div 
-        className={`relative w-full max-w-4xl max-h-[92vh] sm:max-h-[88vh] rounded-xl sm:rounded-2xl overflow-hidden shadow-[0_25px_80px_rgba(0,0,0,0.95)] border border-white/10 text-white flex flex-col my-auto animate-in zoom-in-95 duration-200 ${
-          isApple ? 'bg-[#161617]' : isMax ? 'bg-[#0d081f]' : 'bg-[#0b0c0e]'
-        }`}
+        className={`relative w-full max-w-4xl max-h-[92vh] sm:max-h-[88vh] rounded-xl sm:rounded-2xl overflow-hidden shadow-[0_25px_80px_rgba(0,0,0,0.95)] border border-white/10 text-white flex flex-col my-auto animate-in zoom-in-95 duration-200 ${modalSurfaceBg}`}
         onClick={(e) => e.stopPropagation()}
       >
         <button
@@ -926,6 +1032,28 @@ export const PlatformMovieDetailsModal: React.FC<PlatformMovieDetailsModalProps>
                 >
                   <ThumbsUp className={`w-4 h-4 ${isLiked ? 'fill-white' : ''}`} />
                 </button>
+
+                {onAddToPlaylist && (
+                  <button
+                    type="button"
+                    onClick={() => onAddToPlaylist(movie)}
+                    className="w-9 h-9 sm:w-10 sm:h-10 rounded-full bg-white/10 hover:bg-white/20 border border-white/20 text-white flex items-center justify-center transition active:scale-90"
+                    title="Add to Playlist"
+                  >
+                    <ListPlus className="w-4 h-4" />
+                  </button>
+                )}
+
+                {onStartWatchParty && (
+                  <button
+                    type="button"
+                    onClick={() => onStartWatchParty(movie, selectedSeason, 1)}
+                    className="w-9 h-9 sm:w-10 sm:h-10 rounded-full bg-white/10 hover:bg-white/20 border border-white/20 text-white flex items-center justify-center transition active:scale-90"
+                    title="Host Watch Party"
+                  >
+                    <Users className="w-4 h-4" />
+                  </button>
+                )}
 
                 <button
                   type="button"
@@ -993,7 +1121,13 @@ export const PlatformMovieDetailsModal: React.FC<PlatformMovieDetailsModalProps>
                               ? 'bg-[#1ce783] text-black shadow-md'
                               : isMax
                                 ? 'bg-purple-600 text-white shadow-md'
-                                : 'bg-white text-black shadow-md'
+                                : isCrunchyroll
+                                  ? 'bg-[#F47521] text-black shadow-md'
+                                  : isSonyLiv
+                                    ? 'bg-amber-400 text-black shadow-md'
+                                    : isZee5
+                                      ? 'bg-[#8230C6] text-white shadow-md'
+                                      : 'bg-white text-black shadow-md'
                             : 'bg-white/[0.07] hover:bg-white/[0.14] text-gray-300 border border-white/10'
                         }`}
                       >
@@ -1004,27 +1138,50 @@ export const PlatformMovieDetailsModal: React.FC<PlatformMovieDetailsModalProps>
                 )}
 
                 <div className={`grid grid-cols-1 sm:grid-cols-2 gap-3 transition-opacity duration-200 ${isLoadingEpisodes ? 'opacity-60' : 'opacity-100'}`}>
-                  {episodes.map(ep => (
-                    <div
-                      key={`${selectedSeason}-${ep.number}`}
-                      onClick={() => handlePlayEpisode(ep.number)}
-                      className="flex items-center p-3 rounded-xl bg-white/[0.04] hover:bg-white/[0.1] border border-white/10 transition cursor-pointer group"
-                    >
-                      <div className="relative w-28 aspect-video rounded-lg overflow-hidden shrink-0 bg-zinc-900 mr-3">
-                        <img src={ep.thumbnail || movie.backdrop || movie.thumbnail || "https://images.unsplash.com/photo-1489599849927-2ee91cede3ba?q=80&w=600&auto=format&fit=crop"} alt={ep.title} className="w-full h-full object-cover" />
-                        <div className="absolute inset-0 bg-black/40 flex items-center justify-center opacity-0 group-hover:opacity-100 transition">
-                          <Play className="w-5 h-5 fill-white text-white" />
+                  {episodes.map(ep => {
+                    void trackerTick;
+                    const watched = isEpisodeWatched(movie.id, selectedSeason, ep.number);
+                    const stats = getSeasonWatchedCount(movie.id, selectedSeason, episodes.length);
+                    void stats;
+                    return (
+                      <div
+                        key={`${selectedSeason}-${ep.number}`}
+                        onClick={() => handlePlayEpisode(ep.number)}
+                        className={`flex items-center p-3 rounded-xl border transition cursor-pointer group ${
+                          watched
+                            ? 'bg-emerald-950/25 hover:bg-emerald-950/40 border-emerald-500/35'
+                            : 'bg-white/[0.04] hover:bg-white/[0.1] border-white/10'
+                        }`}
+                      >
+                        <div className="relative w-28 aspect-video rounded-lg overflow-hidden shrink-0 bg-zinc-900 mr-3">
+                          <img src={ep.thumbnail || movie.backdrop || movie.thumbnail || "https://images.unsplash.com/photo-1489599849927-2ee91cede3ba?q=80&w=600&auto=format&fit=crop"} alt={ep.title} className="w-full h-full object-cover" />
+                          <div className="absolute inset-0 bg-black/40 flex items-center justify-center opacity-0 group-hover:opacity-100 transition">
+                            <Play className="w-5 h-5 fill-white text-white" />
+                          </div>
+                        </div>
+                        <div className="min-w-0 flex-1">
+                          <div className="flex items-center justify-between gap-2">
+                            <h4 className="text-xs font-bold text-white transition truncate">
+                              {ep.number}. {ep.title}
+                            </h4>
+                            <button
+                              type="button"
+                              onClick={(e) => {
+                                e.stopPropagation();
+                                toggleEpisodeWatched(movie, selectedSeason, ep.number);
+                              }}
+                              title={watched ? 'Watched' : 'Mark watched'}
+                              className={`shrink-0 ${watched ? 'text-emerald-400' : 'text-white/40 hover:text-white'}`}
+                            >
+                              <CheckCircle2 className="w-4 h-4" />
+                            </button>
+                          </div>
+                          <span className="text-[10px] text-gray-400 font-mono">{ep.duration}</span>
+                          <p className="text-[11px] text-gray-400 line-clamp-2 mt-0.5">{ep.overview}</p>
                         </div>
                       </div>
-                      <div className="min-w-0 flex-1">
-                        <h4 className="text-xs font-bold text-white transition truncate">
-                          {ep.number}. {ep.title}
-                        </h4>
-                        <span className="text-[10px] text-gray-400 font-mono">{ep.duration}</span>
-                        <p className="text-[11px] text-gray-400 line-clamp-2 mt-0.5">{ep.overview}</p>
-                      </div>
-                    </div>
-                  ))}
+                    );
+                  })}
                 </div>
               </div>
             )}

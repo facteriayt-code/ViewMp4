@@ -1,6 +1,17 @@
 import React, { useEffect, useState, useRef } from 'react';
 import { PlatformId } from '../services/platformCatalog.ts';
-import { NetflixLogo, NetflixNIcon, PrimeVideoLogo, DisneyPlusLogo, AppleTvLogo, MaxLogo, HuluLogo } from './PlatformLogos.tsx';
+import {
+  NetflixLogo,
+  NetflixNIcon,
+  PrimeVideoLogo,
+  DisneyPlusLogo,
+  AppleTvLogo,
+  MaxLogo,
+  HuluLogo,
+  CrunchyrollLogo,
+  SonyLivLogo,
+  Zee5Logo,
+} from './PlatformLogos.tsx';
 import { Film, ArrowRight, Loader2 } from 'lucide-react';
 
 export type TransitionEntity = PlatformId | 'geministream';
@@ -79,6 +90,27 @@ export const PLATFORM_THEMES: Record<TransitionEntity, PlatformTheme> = {
     glowColor: 'rgba(28, 231, 131, 0.4)',
     logo: <HuluLogo className="h-8 sm:h-10" />,
     tagline: 'Stream Original TV & Blockbusters'
+  },
+  crunchyroll: {
+    name: 'Crunchyroll',
+    primaryColor: '#F47521',
+    glowColor: 'rgba(244, 117, 33, 0.45)',
+    logo: <CrunchyrollLogo className="h-8 sm:h-10" />,
+    tagline: 'Anime Simulcasts, Classics & Movies'
+  },
+  sonyliv: {
+    name: 'SonyLIV',
+    primaryColor: '#F59E0B',
+    glowColor: 'rgba(245, 158, 11, 0.4)',
+    logo: <SonyLivLogo className="h-8 sm:h-10" />,
+    tagline: 'LIV Originals, Thrillers & Indian Cinema'
+  },
+  zee5: {
+    name: 'ZEE5',
+    primaryColor: '#8230C6',
+    glowColor: 'rgba(130, 48, 198, 0.45)',
+    logo: <Zee5Logo className="h-8 sm:h-10" />,
+    tagline: 'Bollywood, Regional Hits & ZEE5 Originals'
   }
 };
 

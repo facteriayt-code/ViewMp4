@@ -18,7 +18,9 @@ import {
   Tv,
   Loader2,
   ArrowUpRight,
-  SlidersHorizontal
+  SlidersHorizontal,
+  Users,
+  ListMusic
 } from 'lucide-react';
 import { User, Movie } from '../types.ts';
 import { PlatformId } from '../services/platformCatalog.ts';
@@ -47,6 +49,8 @@ interface NavbarProps {
   isSearchingApi?: boolean;
   onSelectMovie?: (movie: Movie) => void;
   onPlayMovie?: (movie: Movie) => void;
+  onOpenWatchParty?: () => void;
+  onOpenPlaylists?: () => void;
 }
 
 const RECENT_SEARCHES_KEY = 'geministream_recent_searches_v1';
@@ -104,7 +108,9 @@ const Navbar: React.FC<NavbarProps> = ({
   apiSearchResults = [],
   isSearchingApi = false,
   onSelectMovie,
-  onPlayMovie
+  onPlayMovie,
+  onOpenWatchParty,
+  onOpenPlaylists
 }) => {
   const [isScrolled, setIsScrolled] = useState(false);
   const [searchTerm, setSearchTerm] = useState(parentSearchTerm);
@@ -462,14 +468,17 @@ const Navbar: React.FC<NavbarProps> = ({
               </button>
 
               {showHubsDropdown && (
-                <div className="absolute left-0 mt-3 w-52 bg-[#111114]/98 backdrop-blur-2xl border border-white/15 rounded-2xl shadow-2xl p-1.5 z-50 space-y-0.5">
+                <div className="absolute left-0 mt-3 w-56 bg-[#111114]/98 backdrop-blur-2xl border border-white/15 rounded-2xl shadow-2xl p-1.5 z-50 space-y-0.5">
                   {[
                     { id: 'netflix' as PlatformId, name: 'Netflix', color: '#E50914' },
                     { id: 'prime' as PlatformId, name: 'Prime Video', color: '#00A8E1' },
                     { id: 'disney' as PlatformId, name: 'JioHotstar', color: '#E11D74' },
                     { id: 'appletv' as PlatformId, name: 'Apple TV+', color: '#FFFFFF' },
                     { id: 'max' as PlatformId, name: 'Max', color: '#7B2CBF' },
-                    { id: 'hulu' as PlatformId, name: 'Hulu', color: '#1CE783' }
+                    { id: 'hulu' as PlatformId, name: 'Hulu', color: '#1CE783' },
+                    { id: 'crunchyroll' as PlatformId, name: 'Crunchyroll', color: '#F47521' },
+                    { id: 'sonyliv' as PlatformId, name: 'SonyLIV', color: '#F59E0B' },
+                    { id: 'zee5' as PlatformId, name: 'ZEE5', color: '#8230C6' }
                   ].map((item) => (
                     <button
                       key={item.id}
@@ -489,6 +498,33 @@ const Navbar: React.FC<NavbarProps> = ({
                 </div>
               )}
             </div>
+
+            {onOpenPlaylists && (
+              <button
+                type="button"
+                onClick={() => {
+                  closeSearchOverlay(false);
+                  onOpenPlaylists();
+                }}
+                className="hover:text-white transition whitespace-nowrap"
+              >
+                Playlists
+              </button>
+            )}
+
+            {onOpenWatchParty && (
+              <button
+                type="button"
+                onClick={() => {
+                  closeSearchOverlay(false);
+                  onOpenWatchParty();
+                }}
+                className="hover:text-white transition whitespace-nowrap flex items-center gap-1.5 text-white/80"
+              >
+                <Users className="w-3.5 h-3.5 text-red-400" />
+                <span>Watch Party</span>
+              </button>
+            )}
           </div>
         </div>
 
@@ -630,6 +666,34 @@ const Navbar: React.FC<NavbarProps> = ({
                     className="w-full text-left px-3 py-2 rounded-xl text-xs text-white/85 hover:text-white hover:bg-white/10 transition"
                   >
                     Account & Watchlist
+                  </button>
+                )}
+
+                {onOpenPlaylists && (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setShowDropdown(false);
+                      onOpenPlaylists();
+                    }}
+                    className="w-full text-left px-3 py-2 rounded-xl text-xs text-white/85 hover:text-white hover:bg-white/10 transition flex items-center gap-2"
+                  >
+                    <ListMusic className="w-3.5 h-3.5 text-amber-400" />
+                    <span>My Playlists &amp; Collections</span>
+                  </button>
+                )}
+
+                {onOpenWatchParty && (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setShowDropdown(false);
+                      onOpenWatchParty();
+                    }}
+                    className="w-full text-left px-3 py-2 rounded-xl text-xs text-white/85 hover:text-white hover:bg-white/10 transition flex items-center gap-2"
+                  >
+                    <Users className="w-3.5 h-3.5 text-red-400" />
+                    <span>Watch Party Rooms</span>
                   </button>
                 )}
 

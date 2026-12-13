@@ -1,7 +1,7 @@
 import React, { useState, useMemo, useEffect, useRef } from 'react';
 import { Movie, ContinueWatchingItem } from '../types.ts';
 import { PLATFORMS, PlatformId, isMovieOnPlatform } from '../services/platformCatalog.ts';
-import { NetflixLogo, NetflixNIcon, PrimeVideoLogo, DisneyPlusLogo, AppleTvLogo, MaxLogo, HuluLogo } from './PlatformLogos.tsx';
+import { NetflixLogo, NetflixNIcon, PrimeVideoLogo, DisneyPlusLogo, AppleTvLogo, MaxLogo, HuluLogo, CrunchyrollLogo, SonyLivLogo, Zee5Logo } from './PlatformLogos.tsx';
 import { Play, Info, Plus, Check, ArrowLeft, Search, Bell, X, Sparkles, Star, ChevronRight, Volume2, Shield, AlertTriangle, Wrench, ExternalLink, RefreshCw } from 'lucide-react';
 import { ContinueWatchingRow } from './ContinueWatchingRow.tsx';
 import { getContinueWatchingList, removeContinueWatching, subscribeToContinueWatching } from '../services/continueWatchingService.ts';
@@ -16,6 +16,9 @@ import { JioHotstarReplica } from './JioHotstarReplica.tsx';
 import { AppleTvReplica } from './AppleTvReplica.tsx';
 import { HuluReplica } from './HuluReplica.tsx';
 import { MaxReplica } from './MaxReplica.tsx';
+import { CrunchyrollReplica } from './CrunchyrollReplica.tsx';
+import { SonyLivReplica } from './SonyLivReplica.tsx';
+import { Zee5Replica } from './Zee5Replica.tsx';
 
 interface StreamingPlatformReplicaProps {
   platformId: PlatformId;
@@ -85,6 +88,39 @@ export const StreamingPlatformReplica: React.FC<StreamingPlatformReplicaProps> =
   if (props.platformId === 'max') {
     return (
       <MaxReplica
+        movies={props.movies}
+        onSelectPlatform={props.onSelectPlatform}
+        onExit={props.onExit}
+        onPlay={props.onPlay}
+        onSelectMovie={props.onSelectMovie}
+      />
+    );
+  }
+  if (props.platformId === 'crunchyroll') {
+    return (
+      <CrunchyrollReplica
+        movies={props.movies}
+        onSelectPlatform={props.onSelectPlatform}
+        onExit={props.onExit}
+        onPlay={props.onPlay}
+        onSelectMovie={props.onSelectMovie}
+      />
+    );
+  }
+  if (props.platformId === 'sonyliv') {
+    return (
+      <SonyLivReplica
+        movies={props.movies}
+        onSelectPlatform={props.onSelectPlatform}
+        onExit={props.onExit}
+        onPlay={props.onPlay}
+        onSelectMovie={props.onSelectMovie}
+      />
+    );
+  }
+  if (props.platformId === 'zee5') {
+    return (
+      <Zee5Replica
         movies={props.movies}
         onSelectPlatform={props.onSelectPlatform}
         onExit={props.onExit}
@@ -304,16 +340,25 @@ const GenericPlatformReplica: React.FC<StreamingPlatformReplicaProps> = ({
         return <MaxLogo className="h-7 md:h-8" />;
       case 'hulu':
         return <HuluLogo className="h-7 md:h-8" />;
+      case 'crunchyroll':
+        return <CrunchyrollLogo className="h-7 md:h-8" />;
+      case 'sonyliv':
+        return <SonyLivLogo className="h-7 md:h-8" />;
+      case 'zee5':
+        return <Zee5Logo className="h-7 md:h-8" />;
     }
   };
 
   const platformList: { id: PlatformId; label: string; color: string }[] = [
     { id: 'netflix', label: 'Netflix', color: '#E50914' },
     { id: 'prime', label: 'Prime Video', color: '#00A8E1' },
-    { id: 'disney', label: 'Disney+', color: '#113CCF' },
+    { id: 'disney', label: 'JioHotstar', color: '#E11D74' },
     { id: 'appletv', label: 'Apple TV+', color: '#FFFFFF' },
     { id: 'max', label: 'Max', color: '#7B2CBF' },
-    { id: 'hulu', label: 'Hulu', color: '#1CE783' }
+    { id: 'hulu', label: 'Hulu', color: '#1CE783' },
+    { id: 'crunchyroll', label: 'Crunchyroll', color: '#F47521' },
+    { id: 'sonyliv', label: 'SonyLIV', color: '#F59E0B' },
+    { id: 'zee5', label: 'ZEE5', color: '#8230C6' }
   ];
 
   return (

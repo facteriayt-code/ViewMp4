@@ -1,50 +1,231 @@
 rules_version = '2';
 service cloud.firestore {
   match /databases/{database}/documents {
-    
-    // Default rule
+
+    // Global default-deny safety net
     match /{document=**} {
       allow read, write: if false;
     }
 
-    // Helper functions
+    // Shared primitives
+    function isValidId(id) {
+      return id is string && id.size() > 0 && id.size() <= 128 && id.matches('^[a-zA-Z0-9_\\-]+$');
+    }
+
+    function incoming() {
+      return request.resource.data;
+    }
+
+    function existing() {
+      return resource.data;
+    }
+
+    function isSignedIn() {
+      return request.auth != null;
+    }
+
+    function isOwner(uid) {
+      return isSignedIn() && request.auth.uid == uid;
+    }
+
+    // Legacy / existing helpers
     function isValidMovieData(data) {
-      return data.title is string && data.title.size() > 0 &&
-             data.thumbnail is string && data.thumbnail.size() > 0 &&
-             data.video_url is string && data.video_url.size() > 0;
+      return data.title is string && data.title.size() > 0 && data.title.size() <= 200 &&
+             data.thumbnail is string && data.thumbnail.size() > 0 && data.thumbnail.size() <= 1000 &&
+             data.video_url is string && data.video_url.size() > 0 && data.video_url.size() <= 1000;
     }
 
     function isValidChatMessage(data) {
-      return data.text is string && 
-             data.text.size() > 0 && 
+      return data.text is string &&
+             data.text.size() > 0 &&
              data.text.size() <= 1000 &&
-             data.senderId is string &&
-             data.senderName is string &&
+             data.senderId is string && data.senderId.size() <= 128 &&
+             data.senderName is string && data.senderName.size() <= 80 &&
              data.createdAt is number;
+    }
+
+    // Watch Party validation blueprints
+    function isValidWatchPartyRoom(data) {
+      return data.keys().hasAll([
+               'roomCode', 'hostId', 'hostName', 'movieId', 'movieTitle',
+               'season', 'episode', 'isPlaying', 'currentTimeSeconds',
+               'allowGuestControl', 'createdAt', 'updatedAt'
+             ]) &&
+             data.keys().hasOnly([
+               'roomCode', 'hostId', 'hostName', 'movieId', 'movieTitle',
+               'moviePoster', 'movieBackdrop', 'movieGenre', 'movieYear',
+               'movieIsTv', 'movieTmdbId', 'season', 'episode', 'isPlaying',
+               'currentTimeSeconds', 'serverId', 'allowGuestControl',
+               'createdAt', 'updatedAt'
+             ]) &&
+             data.roomCode is string && data.roomCode.size() >= 4 && data.roomCode.size() <= 32 && data.roomCode.matches('^[A-Z0-9\\-]+$') &&
+             data.hostId is string && data.hostId.size() > 0 && data.hostId.size() <= 128 &&
+             data.hostName is string && data.hostName.size() > 0 && data.hostName.size() <= 80 &&
+             data.movieId is string && data.movieId.size() > 0 && data.movieId.size() <= 128 &&
+             data.movieTitle is string && data.movieTitle.size() > 0 && data.movieTitle.size() <= 200 &&
+             (!('moviePoster' in data) || (data.moviePoster is string && data.moviePoster.size() <= 1000)) &&
+             (!('movieBackdrop' in data) || (data.movieBackdrop is string && data.movieBackdrop.size() <= 1000)) &&
+             (!('movieGenre' in data) || (data.movieGenre is string && data.movieGenre.size() <= 120)) &&
+             (!('movieYear' in data) || (data.movieYear is number && data.movieYear >= 1900 && data.movieYear <= 2100)) &&
+             (!('movieIsTv' in data) || data.movieIsTv is bool) &&
+             (!('movieTmdbId' in data) || data.movieTmdbId is number) &&
+             data.season is number && data.season >= 1 && data.season <= 100 &&
+             data.episode is number && data.episode >= 1 && data.episode <= 2000 &&
+             data.isPlaying is bool &&
+             data.currentTimeSeconds is number && data.currentTimeSeconds >= 0 && data.currentTimeSeconds <= 86400 &&
+             (!('serverId' in data) || (data.serverId is string && data.serverId.size() <= 64)) &&
+             data.allowGuestControl is bool &&
+             data.createdAt is number &&
+             data.updatedAt is number;
+    }
+
+    function isValidPartyMessage(data) {
+      return data.keys().hasAll(['senderId', 'senderName', 'text', 'createdAt']) &&
+             data.keys().hasOnly(['senderId', 'senderName', 'senderAvatar', 'text', 'isSystem', 'createdAt']) &&
+             data.senderId is string && data.senderId.size() > 0 && data.senderId.size() <= 128 &&
+             data.senderName is string && data.senderName.size() > 0 && data.senderName.size() <= 80 &&
+             (!('senderAvatar' in data) || (data.senderAvatar is string && data.senderAvatar.size() <= 600)) &&
+             data.text is string && data.text.size() > 0 && data.text.size() <= 600 &&
+             (!('isSystem' in data) || data.isSystem is bool) &&
+             data.createdAt is number;
+    }
+
+    function isValidPartyReaction(data) {
+      return data.keys().hasAll(['senderId', 'senderName', 'emoji', 'createdAt']) &&
+             data.keys().hasOnly(['senderId', 'senderName', 'emoji', 'createdAt']) &&
+             data.senderId is string && data.senderId.size() > 0 && data.senderId.size() <= 128 &&
+             data.senderName is string && data.senderName.size() > 0 && data.senderName.size() <= 80 &&
+             data.emoji is string && data.emoji.size() > 0 && data.emoji.size() <= 16 &&
+             data.createdAt is number;
+    }
+
+    function isValidPartyParticipant(data) {
+      return data.keys().hasAll(['userId', 'name', 'isHost', 'lastSeenAt']) &&
+             data.keys().hasOnly(['userId', 'name', 'avatar', 'isHost', 'lastSeenAt']) &&
+             data.userId is string && data.userId.size() > 0 && data.userId.size() <= 128 &&
+             data.name is string && data.name.size() > 0 && data.name.size() <= 80 &&
+             (!('avatar' in data) || (data.avatar is string && data.avatar.size() <= 600)) &&
+             data.isHost is bool &&
+             data.lastSeenAt is number;
+    }
+
+    // Custom Playlist validation blueprint
+    function isValidPlaylist(data) {
+      return data.keys().hasAll(['title', 'creatorId', 'creatorName', 'isPublic', 'items', 'createdAt', 'updatedAt']) &&
+             data.keys().hasOnly([
+               'title', 'description', 'creatorId', 'creatorName', 'isPublic',
+               'accentColor', 'coverPoster', 'items', 'createdAt', 'updatedAt'
+             ]) &&
+             data.title is string && data.title.size() > 0 && data.title.size() <= 100 &&
+             (!('description' in data) || (data.description is string && data.description.size() <= 400)) &&
+             data.creatorId is string && data.creatorId.size() > 0 && data.creatorId.size() <= 128 &&
+             data.creatorName is string && data.creatorName.size() > 0 && data.creatorName.size() <= 80 &&
+             data.isPublic is bool &&
+             (!('accentColor' in data) || (data.accentColor is string && data.accentColor.size() <= 32)) &&
+             (!('coverPoster' in data) || (data.coverPoster is string && data.coverPoster.size() <= 1000)) &&
+             data.items is list && data.items.size() <= 50 &&
+             (data.items.size() == 0 || data.items[0] is map) &&
+             data.createdAt is number &&
+             data.updatedAt is number;
+    }
+
+    // Episode Progress validation blueprint
+    function isValidEpisodeProgress(data) {
+      return data.keys().hasAll(['showId', 'showTitle', 'watchedKeys', 'lastSeason', 'lastEpisode', 'updatedAt']) &&
+             data.keys().hasOnly(['showId', 'showTitle', 'poster', 'watchedKeys', 'lastSeason', 'lastEpisode', 'totalSeasons', 'updatedAt']) &&
+             data.showId is string && data.showId.size() > 0 && data.showId.size() <= 128 &&
+             data.showTitle is string && data.showTitle.size() > 0 && data.showTitle.size() <= 200 &&
+             (!('poster' in data) || (data.poster is string && data.poster.size() <= 1000)) &&
+             data.watchedKeys is list && data.watchedKeys.size() <= 1000 &&
+             (data.watchedKeys.size() == 0 || data.watchedKeys[0] is string) &&
+             data.lastSeason is number && data.lastSeason >= 1 && data.lastSeason <= 100 &&
+             data.lastEpisode is number && data.lastEpisode >= 1 && data.lastEpisode <= 2000 &&
+             (!('totalSeasons' in data) || (data.totalSeasons is number && data.totalSeasons >= 1 && data.totalSeasons <= 100)) &&
+             data.updatedAt is number;
     }
 
     // Movies collection
     match /movies/{movieId} {
-      // Publicly readable so visitors and community members can stream movies
       allow read: if true;
-      // Allow creation of valid movies
-      allow create: if isValidMovieData(request.resource.data);
-      // Allow updates to views count or by uploader
-      allow update: if true;
-      // Allow delete if requested
-      allow delete: if request.auth != null;
+      allow create: if isValidId(movieId) && isValidMovieData(incoming());
+      allow update: if isValidId(movieId);
+      allow delete: if isValidId(movieId) && isSignedIn();
     }
 
-    // Live Stream Community Messages collection (Connected for all users, auto-purged in 12h)
+    // Live Stream Community Messages collection
     match /messages/{messageId} {
-      // All users and visitors can read the live messages
       allow read: if true;
-      // Registered users can send messages
-      allow create: if isValidChatMessage(request.resource.data);
-      // Allow deletion when 12-hour expiry threshold is reached or by sender
-      allow delete: if true;
-      // No edits to sent messages
+      allow create: if isValidId(messageId) && isValidChatMessage(incoming());
+      allow delete: if isValidId(messageId);
       allow update: if false;
+    }
+
+    // Watch Party Rooms & Subcollections
+    match /watch_parties/{roomId} {
+      // Shareable by exact room code; do not allow unauthenticated scraping via list
+      allow get: if isValidId(roomId);
+      allow list: if isSignedIn() && existing().hostId == request.auth.uid;
+      allow create: if isValidId(roomId) && isValidWatchPartyRoom(incoming()) && incoming().roomCode == roomId;
+      allow update: if isValidId(roomId) &&
+                       isValidWatchPartyRoom(incoming()) &&
+                       incoming().roomCode == existing().roomCode &&
+                       incoming().hostId == existing().hostId &&
+                       incoming().createdAt == existing().createdAt &&
+                       (
+                         (isSignedIn() && request.auth.uid == existing().hostId) ||
+                         existing().allowGuestControl == true
+                       ) &&
+                       incoming().diff(existing()).affectedKeys().hasOnly([
+                         'movieId', 'movieTitle', 'moviePoster', 'movieBackdrop',
+                         'movieGenre', 'movieYear', 'movieIsTv', 'movieTmdbId',
+                         'season', 'episode', 'isPlaying', 'currentTimeSeconds',
+                         'serverId', 'allowGuestControl', 'updatedAt'
+                       ]);
+      allow delete: if isValidId(roomId) && isSignedIn() && existing().hostId == request.auth.uid;
+
+      match /messages/{messageId} {
+        allow get: if isValidId(roomId) && isValidId(messageId) && exists(/databases/$(database)/documents/watch_parties/$(roomId));
+        allow list: if isValidId(roomId) && exists(/databases/$(database)/documents/watch_parties/$(roomId));
+        allow create: if isValidId(roomId) && isValidId(messageId) && isValidPartyMessage(incoming()) && exists(/databases/$(database)/documents/watch_parties/$(roomId));
+        allow update, delete: if false;
+      }
+
+      match /reactions/{reactionId} {
+        allow get: if isValidId(roomId) && isValidId(reactionId) && exists(/databases/$(database)/documents/watch_parties/$(roomId));
+        allow list: if isValidId(roomId) && exists(/databases/$(database)/documents/watch_parties/$(roomId));
+        allow create: if isValidId(roomId) && isValidId(reactionId) && isValidPartyReaction(incoming()) && exists(/databases/$(database)/documents/watch_parties/$(roomId));
+        allow update, delete: if false;
+      }
+
+      match /participants/{participantId} {
+        allow get: if isValidId(roomId) && isValidId(participantId) && exists(/databases/$(database)/documents/watch_parties/$(roomId));
+        allow list: if isValidId(roomId) && exists(/databases/$(database)/documents/watch_parties/$(roomId));
+        allow create, update: if isValidId(roomId) && isValidId(participantId) && isValidPartyParticipant(incoming()) && exists(/databases/$(database)/documents/watch_parties/$(roomId));
+        allow delete: if isValidId(roomId) && isValidId(participantId);
+      }
+    }
+
+    // Custom Playlists / Collections
+    match /playlists/{playlistId} {
+      allow get: if isValidId(playlistId) && (existing().isPublic == true || (isSignedIn() && existing().creatorId == request.auth.uid));
+      allow list: if existing().isPublic == true || (isSignedIn() && existing().creatorId == request.auth.uid);
+      allow create: if isValidId(playlistId) && isValidPlaylist(incoming());
+      allow update: if isValidId(playlistId) &&
+                       isValidPlaylist(incoming()) &&
+                       incoming().creatorId == existing().creatorId &&
+                       incoming().createdAt == existing().createdAt &&
+                       incoming().diff(existing()).affectedKeys().hasOnly([
+                         'title', 'description', 'isPublic', 'accentColor', 'coverPoster', 'items', 'updatedAt'
+                       ]);
+      allow delete: if isValidId(playlistId) && (isSignedIn() && existing().creatorId == request.auth.uid);
+    }
+
+    // Per-User Smart Episode Tracker
+    match /users/{userId}/episodeProgress/{showId} {
+      allow get: if isOwner(userId) && isValidId(showId);
+      allow list: if isOwner(userId);
+      allow create, update: if isOwner(userId) && isValidId(showId) && isValidEpisodeProgress(incoming());
+      allow delete: if isOwner(userId) && isValidId(showId);
     }
   }
 }

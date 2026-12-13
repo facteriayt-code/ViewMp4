@@ -3,11 +3,21 @@ import {
   ArrowLeft, ShieldCheck, Film, Sparkles, Tv, Play, Pause, ChevronLeft, ChevronRight, Layers,
   AlertTriangle, RefreshCw, X, Check, MessageSquare, Maximize2, Minimize2, ChevronDown,
   Globe, Radio, CheckCircle2, Info, ExternalLink, Headphones, Settings, Volume2, Volume1, Download,
-  Copy, HardDrive, VolumeX, Wrench, Smartphone, Search, Loader2, FolderOpen, Captions, PictureInPicture2, Gauge
+  Copy, HardDrive, VolumeX, Wrench, Smartphone, Search, Loader2, FolderOpen, Captions, PictureInPicture2, Gauge,
+  SkipForward, Users
 } from 'lucide-react';
 import { Movie } from '../types.ts';
 import { incrementMovieView } from '../services/storageService.ts';
 import { saveContinueWatching } from '../services/continueWatchingService.ts';
+import {
+  isEpisodeWatched,
+  markEpisodeWatched,
+  toggleEpisodeWatched,
+  getSeasonWatchedCount,
+  getAutoNextEnabled,
+  setAutoNextEnabled,
+  subscribeToEpisodeTracker
+} from '../services/episodeTrackerService.ts';
 import { 
   getMovieStreamServers, 
   getMovieTmdbId, 
@@ -53,13 +63,15 @@ interface VideoPlayerProps {
   onClose: () => void;
   onOpenChat?: () => void;
   onOpenGoogleChat?: () => void;
+  onStartWatchParty?: (movie: Movie, season: number, episode: number) => void;
 }
 
 const VideoPlayer: React.FC<VideoPlayerProps> = ({ 
   movie, 
   onClose,
   onOpenChat,
-  onOpenGoogleChat
+  onOpenGoogleChat,
+  onStartWatchParty
 }) => {
   const containerRef = useRef<HTMLDivElement>(null);
   
@@ -96,6 +108,60 @@ const VideoPlayer: React.FC<VideoPlayerProps> = ({
   const [isFullscreen, setIsFullscreen] = useState<boolean>(false);
   const [isForcedLandscape, setIsForcedLandscape] = useState<boolean>(false);
   const [controlsVisible, setControlsVisible] = useState<boolean>(true);
+
+  // Smart Auto-Next & Episode Tracker state
+  const [autoNextEnabled, setAutoNextEnabledState] = useState<boolean>(() => getAutoNextEnabled());
+  const [autoNextCountdown, setAutoNextCountdown] = useState<number | null>(null);
+  const [episodeTrackerTick, setEpisodeTrackerTick] = useState<number>(0);
+  const markedCurrentEpisodeRef = useRef<string>('');
+  const autoNextDismissedKeyRef = useRef<string>('');
+
+  useEffect(() => {
+    return subscribeToEpisodeTracker(() => setEpisodeTrackerTick((t) => t + 1));
+  }, []);
+
+  // Reset watched/auto-next markers whenever episode changes
+  useEffect(() => {
+    setAutoNextCountdown(null);
+    autoNextDismissedKeyRef.current = '';
+  }, [movie.id, season, episode]);
+
+  // Countdown tick for Smart Auto-Next Episode overlay
+  useEffect(() => {
+    if (autoNextCountdown === null) return;
+    if (autoNextCountdown <= 0) {
+      markEpisodeWatched(movie, season, episode);
+      setAutoNextCountdown(null);
+      setEpisode((prev) => prev + 1);
+      return;
+    }
+    const timer = setTimeout(() => {
+      setAutoNextCountdown((prev) => (prev !== null ? prev - 1 : null));
+    }, 1000);
+    return () => clearTimeout(timer);
+  }, [autoNextCountdown, movie, season, episode]);
+
+  // Auto-mark iframe series episodes watched after 90s of active viewing
+  useEffect(() => {
+    if (!forceSeriesMode) return;
+    const epKey = `${movie.id}-S${season}E${episode}`;
+    const timer = setTimeout(() => {
+      if (markedCurrentEpisodeRef.current !== epKey) {
+        markedCurrentEpisodeRef.current = epKey;
+        markEpisodeWatched(movie, season, episode);
+      }
+    }, 90000);
+    return () => clearTimeout(timer);
+  }, [movie, season, episode, forceSeriesMode]);
+
+  const toggleAutoNextPref = () => {
+    setAutoNextEnabledState((prev) => {
+      const next = !prev;
+      setAutoNextEnabled(next);
+      if (!next) setAutoNextCountdown(null);
+      return next;
+    });
+  };
 
   // 8Stream / Multi-Audio HLS State
   const [audioTracks, setAudioTracks] = useState<StreamTrack[]>([]);
@@ -1410,6 +1476,10 @@ const VideoPlayer: React.FC<VideoPlayerProps> = ({
   };
 
   const handleNextEpisode = () => {
+    if (forceSeriesMode) {
+      markEpisodeWatched(movie, season, episode);
+    }
+    setAutoNextCountdown(null);
     setEpisode(prev => prev + 1);
   };
 
@@ -1476,17 +1546,41 @@ const VideoPlayer: React.FC<VideoPlayerProps> = ({
               </button>
 
               {isSeries && (
+                <>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setForceSeriesMode(true);
+                      setShowEpisodesModal(true);
+                    }}
+                    className="min-h-[40px] px-3 py-1.5 rounded-lg bg-black/65 hover:bg-white/15 text-white/90 hover:text-white text-xs font-medium backdrop-blur-md border border-white/10 transition flex items-center gap-1.5 whitespace-nowrap shrink-0 tabular-nums"
+                    title="Select Season & Episode"
+                  >
+                    <Tv className="w-4 h-4 text-white/80 shrink-0" />
+                    <span>S{season} · E{episode}</span>
+                  </button>
+
+                  <button
+                    type="button"
+                    onClick={handleNextEpisode}
+                    className="min-h-[40px] px-3 py-1.5 rounded-lg bg-black/65 hover:bg-white/15 text-white/90 hover:text-white text-xs font-medium backdrop-blur-md border border-white/10 transition flex items-center gap-1.5 whitespace-nowrap shrink-0"
+                    title={`Mark S${season}E${episode} watched and play E${episode + 1}`}
+                  >
+                    <SkipForward className="w-4 h-4 text-white/85 shrink-0" />
+                    <span className="hidden sm:inline">Next Ep</span>
+                  </button>
+                </>
+              )}
+
+              {onStartWatchParty && (
                 <button
                   type="button"
-                  onClick={() => {
-                    setForceSeriesMode(true);
-                    setShowEpisodesModal(true);
-                  }}
-                  className="min-h-[40px] px-3 py-1.5 rounded-lg bg-black/65 hover:bg-white/15 text-white/90 hover:text-white text-xs font-medium backdrop-blur-md border border-white/10 transition flex items-center gap-1.5 whitespace-nowrap shrink-0 tabular-nums"
-                  title="Select Season & Episode"
+                  onClick={() => onStartWatchParty(movie, season, episode)}
+                  className="min-h-[40px] px-3 py-1.5 rounded-lg bg-red-600/85 hover:bg-red-600 text-white text-xs font-semibold backdrop-blur-md border border-red-400/40 transition flex items-center gap-1.5 whitespace-nowrap shrink-0"
+                  title="Start a synced Watch Party with friends"
                 >
-                  <Tv className="w-4 h-4 text-white/80 shrink-0" />
-                  <span>S{season} · E{episode}</span>
+                  <Users className="w-4 h-4 shrink-0" />
+                  <span className="hidden md:inline">Watch Party</span>
                 </button>
               )}
 
@@ -2055,45 +2149,98 @@ const VideoPlayer: React.FC<VideoPlayerProps> = ({
 
             {/* Episode Grid */}
             <div className="p-4 sm:p-6 overflow-y-auto flex-1 space-y-4">
-              <div className="flex items-center justify-between">
-                <span className="text-xs font-bold text-gray-400 uppercase tracking-wider">
-                  Season {season} Episodes
-                </span>
-                <span className="text-[11px] text-amber-400 font-bold">
-                  Tap any episode to watch instantly
-                </span>
-              </div>
+              {(() => {
+                void episodeTrackerTick;
+                const stats = getSeasonWatchedCount(movie.id, season, 24);
+                return (
+                  <div className="space-y-2.5">
+                    <div className="flex flex-wrap items-center justify-between gap-2">
+                      <div className="flex items-center gap-2.5">
+                        <span className="text-xs font-bold text-gray-300 uppercase tracking-wider">
+                          Season {season} Episodes
+                        </span>
+                        <span className="text-[11px] text-emerald-400 font-semibold tabular-nums">
+                          {stats.watched} watched
+                        </span>
+                      </div>
+                      <button
+                        type="button"
+                        onClick={toggleAutoNextPref}
+                        className={`px-3 py-1 rounded-lg text-[11px] font-semibold border transition flex items-center gap-1.5 ${
+                          autoNextEnabled
+                            ? 'bg-emerald-500/15 border-emerald-400/40 text-emerald-300'
+                            : 'bg-zinc-800 border-white/10 text-gray-400'
+                        }`}
+                      >
+                        <SkipForward className="w-3.5 h-3.5" />
+                        <span>Auto-Next: {autoNextEnabled ? 'On' : 'Off'}</span>
+                      </button>
+                    </div>
+                    <div className="h-1.5 w-full rounded-full bg-white/10 overflow-hidden">
+                      <div
+                        className="h-full bg-emerald-500 transition-all duration-300"
+                        style={{ width: `${stats.percent}%` }}
+                      />
+                    </div>
+                  </div>
+                );
+              })()}
 
               <div className="grid grid-cols-2 xs:grid-cols-3 sm:grid-cols-4 md:grid-cols-6 gap-2.5">
                 {Array.from({ length: 24 }, (_, i) => i + 1).map(epNum => {
                   const isCurrent = episode === epNum;
+                  const watched = isEpisodeWatched(movie.id, season, epNum);
                   return (
-                    <button
+                    <div
                       key={epNum}
-                      onClick={() => {
-                        setEpisode(epNum);
-                        setShowEpisodesModal(false);
-                      }}
-                      className={`p-3 rounded-2xl border text-center transition flex flex-col items-center justify-center space-y-1 active:scale-95 group ${
+                      className={`relative rounded-2xl border transition flex flex-col items-center justify-center group ${
                         isCurrent 
                           ? 'bg-gradient-to-b from-purple-600 to-purple-700 border-purple-400 text-white shadow-lg ring-2 ring-purple-400/40' 
-                          : 'bg-zinc-800/60 hover:bg-zinc-700/80 border-white/10 text-gray-200 hover:border-white/20'
+                          : watched
+                            ? 'bg-emerald-950/35 hover:bg-emerald-900/40 border-emerald-500/35 text-emerald-100'
+                            : 'bg-zinc-800/60 hover:bg-zinc-700/80 border-white/10 text-gray-200 hover:border-white/20'
                       }`}
                     >
-                      <div className="flex items-center space-x-1">
-                        {isCurrent ? (
-                          <Check className="w-3.5 h-3.5 text-white" />
-                        ) : (
-                          <Play className="w-3 h-3 text-purple-400 group-hover:scale-110 transition" />
-                        )}
-                        <span className="text-xs font-black">
-                          Ep {epNum}
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setEpisode(epNum);
+                          setShowEpisodesModal(false);
+                        }}
+                        className="w-full p-3 text-center flex flex-col items-center justify-center space-y-1 active:scale-95"
+                      >
+                        <div className="flex items-center space-x-1">
+                          {isCurrent ? (
+                            <Play className="w-3.5 h-3.5 text-white fill-white" />
+                          ) : watched ? (
+                            <CheckCircle2 className="w-3.5 h-3.5 text-emerald-400" />
+                          ) : (
+                            <Play className="w-3 h-3 text-purple-400 group-hover:scale-110 transition" />
+                          )}
+                          <span className="text-xs font-black">
+                            Ep {epNum}
+                          </span>
+                        </div>
+                        <span className="text-[9px] text-gray-400 font-medium">
+                          S{season}:E{epNum}
                         </span>
-                      </div>
-                      <span className="text-[9px] text-gray-400 font-medium">
-                        S{season}:E{epNum}
-                      </span>
-                    </button>
+                      </button>
+                      <button
+                        type="button"
+                        onClick={(e) => {
+                          e.stopPropagation();
+                          toggleEpisodeWatched(movie, season, epNum);
+                        }}
+                        title={watched ? 'Mark as unwatched' : 'Mark as watched'}
+                        className={`absolute top-1.5 right-1.5 w-5 h-5 rounded-full flex items-center justify-center transition ${
+                          watched
+                            ? 'bg-emerald-500 text-black'
+                            : 'bg-black/50 text-white/50 hover:text-white opacity-0 group-hover:opacity-100'
+                        }`}
+                      >
+                        <Check className="w-3 h-3 stroke-[3]" />
+                      </button>
+                    </div>
                   );
                 })}
               </div>
@@ -2291,6 +2438,14 @@ const VideoPlayer: React.FC<VideoPlayerProps> = ({
               onWaiting={() => {
                 setIsLoading(true);
               }}
+              onEnded={() => {
+                if (isSeries) {
+                  markEpisodeWatched(movie, season, episode);
+                  if (autoNextEnabled) {
+                    setAutoNextCountdown(8);
+                  }
+                }
+              }}
               onTimeUpdate={(e) => {
                 const vid = e.currentTarget as HTMLVideoElement & {
                   webkitAudioDecodedByteCount?: number;
@@ -2301,6 +2456,25 @@ const VideoPlayer: React.FC<VideoPlayerProps> = ({
                 }
                 if (Number.isFinite(vid.duration) && vid.duration > 0) {
                   setDuration(vid.duration);
+                  if (isSeries) {
+                    const epKey = `${movie.id}-S${season}E${episode}`;
+                    const ratio = vid.currentTime / vid.duration;
+                    if (ratio >= 0.75 && markedCurrentEpisodeRef.current !== epKey) {
+                      markedCurrentEpisodeRef.current = epKey;
+                      markEpisodeWatched(movie, season, episode);
+                    }
+                    const remaining = vid.duration - vid.currentTime;
+                    if (
+                      autoNextEnabled &&
+                      vid.duration > 60 &&
+                      remaining > 0 &&
+                      remaining <= 12 &&
+                      autoNextCountdown === null &&
+                      autoNextDismissedKeyRef.current !== epKey
+                    ) {
+                      setAutoNextCountdown(Math.max(3, Math.ceil(remaining)));
+                    }
+                  }
                 }
                 if (
                   activeServer.id === 'ghuri-direct' &&
@@ -3287,6 +3461,24 @@ const VideoPlayer: React.FC<VideoPlayerProps> = ({
               <span>Ad-Free Guide (AdGuard DNS)</span>
             </button>
 
+            {isSeries && (
+              <button
+                type="button"
+                onClick={() => {
+                  toggleAutoNextPref();
+                }}
+                className="w-full px-3 py-2.5 rounded-xl hover:bg-white/10 flex items-center justify-between text-left transition"
+              >
+                <span className="flex items-center gap-2.5 text-white/90 font-medium">
+                  <SkipForward className={`w-4 h-4 ${autoNextEnabled ? 'text-emerald-400' : 'text-white/60'}`} />
+                  <span>Smart Auto-Next Episode</span>
+                </span>
+                <span className={`text-xs font-semibold ${autoNextEnabled ? 'text-emerald-400' : 'text-white/50'}`}>
+                  {autoNextEnabled ? 'On' : 'Off'}
+                </span>
+              </button>
+            )}
+
             <button
               type="button"
               onClick={() => {
@@ -3297,6 +3489,64 @@ const VideoPlayer: React.FC<VideoPlayerProps> = ({
             >
               <AlertTriangle className="w-4 h-4 text-white/70" />
               <span>Report Stream Issue</span>
+            </button>
+          </div>
+        </div>
+      )}
+
+      {/* Smart Auto-Next Episode Countdown Overlay */}
+      {isSeries && autoNextCountdown !== null && (
+        <div className="fixed bottom-20 sm:bottom-24 right-4 sm:right-8 z-[240] w-[300px] sm:w-[340px] rounded-2xl bg-[#111218]/95 backdrop-blur-2xl border border-white/15 shadow-[0_24px_60px_rgba(0,0,0,0.9)] p-4 space-y-3 animate-in fade-in slide-in-from-bottom-4 duration-200">
+          <div className="flex items-start justify-between gap-3">
+            <div className="min-w-0">
+              <p className="text-[11px] font-semibold text-emerald-400 uppercase tracking-wider">
+                Up Next in {autoNextCountdown}s
+              </p>
+              <h4 className="text-sm font-bold text-white truncate mt-0.5">
+                {movie.title}
+              </h4>
+              <p className="text-xs text-white/60 tabular-nums">
+                Season {season} · Episode {episode + 1}
+              </p>
+            </div>
+            <button
+              type="button"
+              onClick={() => {
+                autoNextDismissedKeyRef.current = `${movie.id}-S${season}E${episode}`;
+                setAutoNextCountdown(null);
+              }}
+              className="p-1.5 rounded-lg text-white/50 hover:text-white hover:bg-white/10 transition shrink-0"
+              aria-label="Cancel auto-next"
+            >
+              <X className="w-4 h-4" />
+            </button>
+          </div>
+
+          <div className="h-1 w-full rounded-full bg-white/10 overflow-hidden">
+            <div
+              className="h-full bg-white transition-all duration-1000 ease-linear"
+              style={{ width: `${Math.max(0, Math.min(100, (autoNextCountdown / 12) * 100))}%` }}
+            />
+          </div>
+
+          <div className="flex items-center gap-2">
+            <button
+              type="button"
+              onClick={handleNextEpisode}
+              className="flex-1 py-2 px-3 rounded-xl bg-white hover:bg-zinc-200 text-black text-xs font-bold flex items-center justify-center gap-1.5 transition active:scale-95"
+            >
+              <SkipForward className="w-3.5 h-3.5" />
+              <span>Play Next Now</span>
+            </button>
+            <button
+              type="button"
+              onClick={() => {
+                autoNextDismissedKeyRef.current = `${movie.id}-S${season}E${episode}`;
+                setAutoNextCountdown(null);
+              }}
+              className="py-2 px-3 rounded-xl bg-white/10 hover:bg-white/20 text-white/85 text-xs font-semibold transition"
+            >
+              Cancel
             </button>
           </div>
         </div>
