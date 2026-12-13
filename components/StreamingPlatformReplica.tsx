@@ -15,6 +15,7 @@ import { PrimeVideoReplica } from './PrimeVideoReplica.tsx';
 import { JioHotstarReplica } from './JioHotstarReplica.tsx';
 import { AppleTvReplica } from './AppleTvReplica.tsx';
 import { HuluReplica } from './HuluReplica.tsx';
+import { MaxReplica } from './MaxReplica.tsx';
 
 interface StreamingPlatformReplicaProps {
   platformId: PlatformId;
@@ -73,6 +74,17 @@ export const StreamingPlatformReplica: React.FC<StreamingPlatformReplicaProps> =
   if (props.platformId === 'hulu') {
     return (
       <HuluReplica
+        movies={props.movies}
+        onSelectPlatform={props.onSelectPlatform}
+        onExit={props.onExit}
+        onPlay={props.onPlay}
+        onSelectMovie={props.onSelectMovie}
+      />
+    );
+  }
+  if (props.platformId === 'max') {
+    return (
+      <MaxReplica
         movies={props.movies}
         onSelectPlatform={props.onSelectPlatform}
         onExit={props.onExit}

@@ -763,10 +763,9 @@ const App: React.FC = () => {
     if (activePlatform) {
       handleExitPlatform();
     }
-    window.scrollTo({ top: 0, behavior: 'smooth' });
     setTimeout(() => {
-      document.getElementById('main-search-input')?.focus();
-    }, 100);
+      window.dispatchEvent(new CustomEvent('geministream_open_search'));
+    }, activePlatform ? 120 : 20);
   };
 
   const handleBingrOpenRandom = () => {
@@ -781,6 +780,14 @@ const App: React.FC = () => {
     setShowAccountModal(true);
   };
 
+  const isDedicatedReplicaActive =
+    activePlatform === 'netflix' ||
+    activePlatform === 'prime' ||
+    activePlatform === 'disney' ||
+    activePlatform === 'appletv' ||
+    activePlatform === 'hulu' ||
+    activePlatform === 'max';
+
   return (
     <div className="min-h-screen bg-[#08080a] text-white pb-24 overflow-x-clip">
       {!isAgeVerified && <AgeDisclaimer onVerify={() => {
@@ -788,8 +795,8 @@ const App: React.FC = () => {
         localStorage.setItem(STORAGE_KEYS.AGE_VERIFIED, 'true');
       }} />}
 
-      {/* Bingr Unified Navigation: Hidden inside Netflix, Prime Video & JioHotstar replicas so their native bottom bars never overlap */}
-      {activePlatform !== 'netflix' && activePlatform !== 'prime' && activePlatform !== 'disney' && (
+      {/* Bingr Unified Navigation: Hidden inside dedicated streaming replicas so their native bottom bars never overlap */}
+      {!isDedicatedReplicaActive && (
         <BingrNavigation
           activeTab={bingrActiveTab}
           onTabChange={setBingrActiveTab}
@@ -826,7 +833,7 @@ const App: React.FC = () => {
         <div 
           key={activePlatform} 
           className={`${
-            activePlatform === 'netflix' || activePlatform === 'prime' || activePlatform === 'disney'
+            isDedicatedReplicaActive
               ? ''
               : 'md:pl-20'
           } ${
