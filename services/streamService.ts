@@ -562,6 +562,7 @@ export interface StreamServer {
   isCineSrc?: boolean;
   isAutoEmbed?: boolean;
   isVidSrc?: boolean;
+  isThugTv?: boolean;
   isTv?: boolean;
   isAnime?: boolean;
   isDirectDirectory?: boolean;
@@ -875,15 +876,38 @@ export function getMovieStreamServers(movie: Movie, season: number = 1, episode:
     isAnime: Boolean(anilistId)
   };
 
-  // Original Stream Servers Priority Order:
-  // - Anime with AniList ID: Filmu Anime & StreamRip Anime prioritized as Server #1 and #2
-  // - Indian content: AutoEmbed VIP & Filmu Hindi 4K & StreamRip 4K & VidRock HD
-  // - General/International: Filmu / StreamRip / AutoEmbed / VidRock prioritized
+  // ThugTV Embed Server (https://embed.thugtv.cc)
+  // - Movie: https://embed.thugtv.cc/movie/{tmdbId}
+  // - TV Episode: https://embed.thugtv.cc/tv/{tmdbId}/{season}/{episode}
+  const thugtvUrl = isSeries
+    ? `https://embed.thugtv.cc/tv/${tmdbId}/${season || 1}/${episode || 1}`
+    : `https://embed.thugtv.cc/movie/${tmdbId}`;
+
+  const thugtvServer: StreamServer = {
+    id: 'thugtv-primary',
+    name: 'ThugTV 4K',
+    badge: 'New • Fast HD',
+    url: thugtvUrl,
+    type: 'iframe',
+    quality: '1080p / 4K',
+    description: isSeries
+      ? `ThugTV Player (Season ${season || 1} Episode ${episode || 1}) — Fast direct TMDb embed`
+      : 'ThugTV 4K — Fast TMDb embed server with instant load & fullscreen support',
+    language: 'Multi',
+    isThugTv: true,
+    isTv: isSeries
+  };
+
+  // Stream Servers Priority Order:
+  // - Anime with AniList ID: Filmu Anime & StreamRip Anime first, followed by ThugTV
+  // - Indian content: ThugTV 4K, AutoEmbed VIP, Filmu Hindi 4K, StreamRip 4K
+  // - General/International: ThugTV 4K prioritized as Server #1
   let orderedServers: StreamServer[] = [];
   if (anilistId) {
     orderedServers = [
       filmuServer,
       streamripServer,
+      thugtvServer,
       autoembedServer,
       autoembedDirectServer,
       vidrockServer,
@@ -892,6 +916,7 @@ export function getMovieStreamServers(movie: Movie, season: number = 1, episode:
     ];
   } else if (isIndian) {
     orderedServers = [
+      thugtvServer,
       autoembedServer,
       autoembedDirectServer,
       filmuServer,
@@ -902,6 +927,7 @@ export function getMovieStreamServers(movie: Movie, season: number = 1, episode:
     ];
   } else {
     orderedServers = [
+      thugtvServer,
       filmuServer,
       streamripServer,
       autoembedServer,
@@ -1005,4 +1031,20 @@ export function getStreamRipUrl(movie: Movie, season: number = 1, episode: numbe
     return `https://streamrip.fun/tv/${tmdbId}/${season || 1}/${episode || 1}`;
   }
   return `https://streamrip.fun/movie/${tmdbId}`;
+}
+
+/**
+ * Returns the direct ThugTV embed URL for a Movie or TV Episode
+ * - Movie: https://embed.thugtv.cc/movie/{tmdbId}
+ * - TV Episode: https://embed.thugtv.cc/tv/{tmdbId}/{season}/{episode}
+ */
+export function getThugTvUrl(movie: Movie, season: number = 1, episode: number = 1): string {
+  if (!movie) return 'https://embed.thugtv.cc';
+  const tmdbId = getMovieTmdbId(movie);
+  const isSeries = isTvOrSeries(movie);
+
+  if (isSeries) {
+    return `https://embed.thugtv.cc/tv/${tmdbId}/${season || 1}/${episode || 1}`;
+  }
+  return `https://embed.thugtv.cc/movie/${tmdbId}`;
 }

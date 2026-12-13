@@ -52,6 +52,7 @@ self.addEventListener('fetch', (event) => {
     url.pathname.includes('/stream') ||
     url.pathname.endsWith('.m3u8') ||
     url.pathname.endsWith('.ts') ||
+    url.origin.includes('thugtv.cc') ||
     url.origin.includes('vidrock.to') ||
     url.origin.includes('streamrip.fun') ||
     url.origin.includes('autoembed.co') ||

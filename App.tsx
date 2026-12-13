@@ -8,9 +8,6 @@ import UploadModal from './components/UploadModal.tsx';
 import VideoPlayer from './components/VideoPlayer.tsx';
 import LoginModal from './components/LoginModal.tsx';
 import AgeDisclaimer from './components/AgeDisclaimer.tsx';
-import NativeAd from './components/NativeAd.tsx';
-import AdBanner from './components/AdBanner.tsx';
-import IntermissionAd from './components/IntermissionAd.tsx';
 import { INITIAL_MOVIES } from './constants.ts';
 import { Movie, User, ContinueWatchingItem } from './types.ts';
 import { getAllVideosFromCloud } from './services/storageService.ts';
@@ -43,8 +40,7 @@ import { PlatformTransitionOverlay, TransitionEntity } from './components/Platfo
 
 const STORAGE_KEYS = {
   HISTORY: 'gemini_stream_history',
-  AGE_VERIFIED: 'geministream_age_verified',
-  ADS_ENABLED: 'geministream_ads_enabled'
+  AGE_VERIFIED: 'geministream_age_verified'
 };
 
 const App: React.FC = () => {
@@ -65,7 +61,6 @@ const App: React.FC = () => {
   const [searchTerm, setSearchTerm] = useState('');
   const [isSyncing, setIsSyncing] = useState(true);
   const [isOnline, setIsOnline] = useState(true);
-  const [movieToUnlock, setMovieToUnlock] = useState<Movie | null>(null);
   const [netflixTop10, setNetflixTop10] = useState<Movie[]>(() => getInitialPlatformTop10('netflix'));
   const [primeTop10, setPrimeTop10] = useState<Movie[]>(() => getInitialPlatformTop10('prime'));
   const [syncingTop10, setSyncingTop10] = useState<{ netflix: boolean; prime: boolean }>({ netflix: false, prime: false });
@@ -76,26 +71,6 @@ const App: React.FC = () => {
   const [showChatModal, setShowChatModal] = useState(false);
   const [chatTab, setChatTab] = useState<'community' | 'google'>('community');
   const [bingrActiveTab, setBingrActiveTab] = useState<BingrNavTab>('home');
-  const [adsEnabled, setAdsEnabled] = useState<boolean>(() => {
-    try {
-      const stored = localStorage.getItem(STORAGE_KEYS.ADS_ENABLED);
-      return stored === null ? true : stored === 'true';
-    } catch {
-      return true;
-    }
-  });
-
-  const handleToggleAds = () => {
-    setAdsEnabled((prev) => {
-      const next = !prev;
-      try {
-        localStorage.setItem(STORAGE_KEYS.ADS_ENABLED, String(next));
-      } catch {
-        // ignore
-      }
-      return next;
-    });
-  };
 
   const handleJumpToSection = (sectionId: string) => {
     setTimeout(() => {
@@ -243,7 +218,6 @@ const App: React.FC = () => {
         setSelectedMovie(null);
         setShowUploadModal(false);
         setEditingMovie(null);
-        setMovieToUnlock(null);
       }
     };
 
@@ -479,7 +453,6 @@ const App: React.FC = () => {
 
   const handlePlay = (movie: Movie) => {
     setSelectedMovie(null);
-    setMovieToUnlock(null);
     setPlayingMovie(movie);
     pushState({ v: movie.id, autoplay: 'true' });
   };
@@ -893,8 +866,6 @@ const App: React.FC = () => {
             }}
             onOpenAccount={() => setShowAccountModal(true)}
             onJumpToSection={handleJumpToSection}
-            adsEnabled={adsEnabled}
-            onToggleAds={handleToggleAds}
             onSearch={(term) => {
               setSearchTerm(term);
             }}
@@ -989,34 +960,21 @@ const App: React.FC = () => {
                   />
                 )}
 
-                {rows.map((row, idx) => (
+                {rows.map((row) => (
                   row.movies.length > 0 && (
-                    <React.Fragment key={row.title}>
-                      <MovieRow 
-                        title={row.title} 
-                        movies={row.movies} 
-                        onMovieClick={handleSelectMovie} 
-                        onPlay={handlePlay} 
-                      />
-                      {adsEnabled && idx === 0 && <AdBanner />}
-                      {adsEnabled && idx === 2 && <NativeAd />}
-                    </React.Fragment>
+                    <MovieRow 
+                      key={row.title}
+                      title={row.title} 
+                      movies={row.movies} 
+                      onMovieClick={handleSelectMovie} 
+                      onPlay={handlePlay} 
+                    />
                   )
                 ))}
               </div>
             </>
           )}
         </div>
-      )}
-
-      {movieToUnlock && (
-        <IntermissionAd 
-          onClose={() => {
-            setPlayingMovie(movieToUnlock);
-            setMovieToUnlock(null);
-            pushState({ v: movieToUnlock.id, autoplay: 'true' });
-          }} 
-        />
       )}
 
       {selectedMovie && (

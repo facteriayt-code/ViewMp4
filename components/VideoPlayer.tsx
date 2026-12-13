@@ -80,6 +80,14 @@ const VideoPlayer: React.FC<VideoPlayerProps> = ({
   
   const [iframeKey, setIframeKey] = useState<number>(0);
   const [isLoading, setIsLoading] = useState<boolean>(true);
+  const [adShieldEnabled, setAdShieldEnabled] = useState<boolean>(() => {
+    try {
+      const saved = localStorage.getItem('geministream_server_ad_shield');
+      return saved === null ? true : saved === 'true';
+    } catch {
+      return true;
+    }
+  });
   const [showEpisodesModal, setShowEpisodesModal] = useState<boolean>(false);
   const [showServerModal, setShowServerModal] = useState<boolean>(false);
   const [showReportModal, setShowReportModal] = useState<boolean>(false);
@@ -1484,6 +1492,36 @@ const VideoPlayer: React.FC<VideoPlayerProps> = ({
 
               <button
                 type="button"
+                onClick={() => {
+                  setAdShieldEnabled((prev) => {
+                    const next = !prev;
+                    try {
+                      localStorage.setItem('geministream_server_ad_shield', String(next));
+                    } catch {
+                      // ignore
+                    }
+                    return next;
+                  });
+                  setIframeKey((k) => k + 1);
+                  setIsLoading(true);
+                }}
+                className={`min-h-[40px] px-3 py-1.5 rounded-lg backdrop-blur-md border text-xs font-medium transition flex items-center gap-1.5 whitespace-nowrap shrink-0 ${
+                  adShieldEnabled
+                    ? 'bg-emerald-500/20 hover:bg-emerald-500/30 border-emerald-400/35 text-emerald-200'
+                    : 'bg-black/65 hover:bg-white/15 border-white/10 text-white/75'
+                }`}
+                title={
+                  adShieldEnabled
+                    ? 'Server Ad & Popup Shield is ON (blocks popups & redirects). Click to toggle.'
+                    : 'Server Ad & Popup Shield is OFF. Click to enable popup blocking.'
+                }
+              >
+                <ShieldCheck className={`w-4 h-4 shrink-0 ${adShieldEnabled ? 'text-emerald-400' : 'text-white/60'}`} />
+                <span className="hidden sm:inline">{adShieldEnabled ? 'Ad Shield On' : 'Ad Shield Off'}</span>
+              </button>
+
+              <button
+                type="button"
                 onClick={() => setShowSettingsMenu((prev) => !prev)}
                 className="min-w-[40px] min-h-[40px] rounded-lg bg-black/65 hover:bg-white/15 text-white/90 hover:text-white backdrop-blur-md border border-white/10 transition flex items-center justify-center shrink-0"
                 title="Player Options (Download, Chat, Report)"
@@ -2857,12 +2895,17 @@ const VideoPlayer: React.FC<VideoPlayerProps> = ({
           </>
         ) : activeServer.url ? (
           <iframe 
-            key={`${activeServer.url}-${iframeKey}`}
+            key={`${activeServer.url}-${iframeKey}-${adShieldEnabled ? 'shielded' : 'open'}`}
             src={activeServer.url}
             title={activeServer.name}
             className="w-full h-full border-0 absolute inset-0 z-10"
             loading="eager"
             referrerPolicy="origin"
+            sandbox={
+              adShieldEnabled && activeServer.id !== 'trailer-stream'
+                ? 'allow-scripts allow-same-origin allow-forms allow-presentation allow-orientation-lock allow-pointer-lock'
+                : undefined
+            }
             allowFullScreen={true}
             allow="accelerometer *; autoplay *; clipboard-write *; encrypted-media *; gyroscope *; picture-in-picture *; web-share *; fullscreen *"
             {...({
@@ -3200,6 +3243,35 @@ const VideoPlayer: React.FC<VideoPlayerProps> = ({
               >
                 <Globe className="w-4 h-4 text-white/70" />
                 <span>Google Workspace Chat</span>
+              </button>
+            )}
+
+            {!isCustomTheaterVideo && activeServer.id !== 'trailer-stream' && (
+              <button
+                type="button"
+                onClick={() => {
+                  setAdShieldEnabled((prev) => {
+                    const next = !prev;
+                    try {
+                      localStorage.setItem('geministream_server_ad_shield', String(next));
+                    } catch {
+                      // ignore
+                    }
+                    return next;
+                  });
+                  setIframeKey((k) => k + 1);
+                  setIsLoading(true);
+                  setShowSettingsMenu(false);
+                }}
+                className="w-full px-3 py-2.5 rounded-xl hover:bg-white/10 flex items-center justify-between text-left transition"
+              >
+                <span className="flex items-center gap-2.5 text-white/90 font-medium">
+                  <ShieldCheck className={`w-4 h-4 ${adShieldEnabled ? 'text-emerald-400' : 'text-white/60'}`} />
+                  <span>Server Popup &amp; Ad Shield</span>
+                </span>
+                <span className={`text-xs font-semibold ${adShieldEnabled ? 'text-emerald-400' : 'text-white/50'}`}>
+                  {adShieldEnabled ? 'On' : 'Off'}
+                </span>
               </button>
             )}
 

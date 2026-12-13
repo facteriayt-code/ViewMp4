@@ -41,8 +41,6 @@ interface NavbarProps {
   onGoogleChatClick?: () => void;
   onOpenAccount?: () => void;
   onJumpToSection?: (sectionId: string) => void;
-  adsEnabled?: boolean;
-  onToggleAds?: () => void;
   searchTerm?: string;
   catalogMovies?: Movie[];
   apiSearchResults?: WatchmodeSearchResult[];
@@ -101,8 +99,6 @@ const Navbar: React.FC<NavbarProps> = ({
   onGoogleChatClick,
   onOpenAccount,
   onJumpToSection,
-  adsEnabled = true,
-  onToggleAds,
   searchTerm: parentSearchTerm = '',
   catalogMovies = [],
   apiSearchResults = [],
@@ -561,46 +557,18 @@ const Navbar: React.FC<NavbarProps> = ({
             </button>
           </div>
 
-          {/* Signature Frosted Pill Capsule: Community Chat + Ads On/Off Toggle */}
-          <div className="flex items-center gap-2 sm:gap-2.5 h-10 px-2.5 sm:px-3.5 rounded-full bg-[#121216]/80 backdrop-blur-xl border border-white/15 shadow-lg shrink-0">
-            {onChatClick && (
-              <button
-                type="button"
-                onClick={onChatClick}
-                className="w-7 h-7 rounded-full flex items-center justify-center text-white/90 hover:text-white hover:bg-white/10 transition active:scale-95 shrink-0"
-                title="Community Chat"
-                aria-label="Open Community Chat"
-              >
-                <MessageSquare className="w-4 h-4 fill-white/90 text-white" />
-              </button>
-            )}
-
-            {onToggleAds && (
-              <button
-                type="button"
-                role="switch"
-                aria-checked={adsEnabled}
-                onClick={onToggleAds}
-                className="flex items-center gap-1.5 sm:gap-2 focus:outline-none group shrink-0"
-                title={adsEnabled ? 'Turn off homepage ads' : 'Turn on homepage ads'}
-              >
-                <span className="text-[11px] sm:text-xs font-medium text-white/90 whitespace-nowrap select-none">
-                  {adsEnabled ? 'Ads on' : 'Ads off'}
-                </span>
-                <span
-                  className={`relative inline-flex items-center w-9 sm:w-10 h-5 rounded-full transition-colors duration-200 p-0.5 ${
-                    adsEnabled ? 'bg-white' : 'bg-white/20'
-                  }`}
-                >
-                  <span
-                    className={`inline-block w-4 h-4 rounded-full transition-transform duration-200 shadow-sm ${
-                      adsEnabled ? 'translate-x-4 sm:translate-x-[18px] bg-[#141418]' : 'translate-x-0 bg-white'
-                    }`}
-                  />
-                </span>
-              </button>
-            )}
-          </div>
+          {/* Clean Community Chat Button */}
+          {onChatClick && (
+            <button
+              type="button"
+              onClick={onChatClick}
+              className="w-10 h-10 rounded-full bg-white/[0.07] hover:bg-white/[0.14] border border-white/15 flex items-center justify-center text-white/90 hover:text-white transition active:scale-95 shrink-0"
+              title="Community Chat"
+              aria-label="Open Community Chat"
+            >
+              <MessageSquare className="w-4 h-4 fill-white/90 text-white" />
+            </button>
+          )}
 
           {/* Desktop Compact Account / Utility Dropdown */}
           <div ref={accountRef} className="relative hidden sm:block shrink-0">
