@@ -3137,8 +3137,20 @@ Recommend exactly ONE great movie they would love. Provide response in format:
 
     const startRaw = typeof req.query.start === "string" ? parseFloat(req.query.start) : 0;
     const startSec = Number.isFinite(startRaw) && startRaw > 0 && startRaw < 36000 ? Math.floor(startRaw) : 0;
+    const rawQuality = typeof req.query.quality === "string" ? req.query.quality.trim().toLowerCase() : "";
+    const QUALITY_PRESETS: Record<string, { height: number; crf: string; maxrate: string; bufsize: string; audioBitrate: string }> = {
+      "1080p": { height: 1080, crf: "23", maxrate: "4200k", bufsize: "8400k", audioBitrate: "192k" },
+      "720p": { height: 720, crf: "24", maxrate: "2200k", bufsize: "4400k", audioBitrate: "128k" },
+      "480p": { height: 480, crf: "26", maxrate: "1100k", bufsize: "2200k", audioBitrate: "96k" },
+      "360p": { height: 360, crf: "28", maxrate: "600k", bufsize: "1200k", audioBitrate: "64k" },
+    };
+    const qualityPreset = Object.prototype.hasOwnProperty.call(QUALITY_PRESETS, rawQuality)
+      ? QUALITY_PRESETS[rawQuality]
+      : null;
     const forceVideoTranscode =
-      req.query.transcodeVideo === "true" || /\b(hevc|x265|h\.?265)\b/i.test(decodeURIComponent(normalized));
+      Boolean(qualityPreset) ||
+      req.query.transcodeVideo === "true" ||
+      /\b(hevc|x265|h\.?265)\b/i.test(decodeURIComponent(normalized));
 
     const args: string[] = [
       "-hide_banner",
@@ -3154,12 +3166,22 @@ Recommend exactly ONE great movie they would love. Provide response in format:
       "-i", targetUrl.toString(),
       "-map", "0:v:0",
       "-map", "0:a:0?",
-      ...(forceVideoTranscode
-        ? ["-c:v", "libx264", "-preset", "ultrafast", "-crf", "23", "-pix_fmt", "yuv420p"]
-        : ["-c:v", "copy"]),
+      ...(qualityPreset
+        ? [
+            "-vf", `scale=-2:'min(ih,${qualityPreset.height})'`,
+            "-c:v", "libx264",
+            "-preset", "ultrafast",
+            "-crf", qualityPreset.crf,
+            "-maxrate", qualityPreset.maxrate,
+            "-bufsize", qualityPreset.bufsize,
+            "-pix_fmt", "yuv420p",
+          ]
+        : forceVideoTranscode
+          ? ["-c:v", "libx264", "-preset", "ultrafast", "-crf", "23", "-pix_fmt", "yuv420p"]
+          : ["-c:v", "copy"]),
       "-c:a", "aac",
       "-ac", "2",
-      "-b:a", "192k",
+      "-b:a", qualityPreset ? qualityPreset.audioBitrate : "192k",
       "-f", "mp4",
       "-movflags", "frag_keyframe+empty_moov+default_base_moof",
       "pipe:1"
@@ -4009,10 +4031,22 @@ Recommend exactly ONE great movie they would love. Provide response in format:
 
     const extMatch = normalized.match(/\.([a-zA-Z0-9]{2,5})$/);
     const ext = extMatch ? extMatch[1].toLowerCase() : "mp4";
-    const wantTranscode = req.query.transcode === "1" || req.query.transcode === "true";
+    const rawQuality = typeof req.query.quality === "string" ? req.query.quality.trim().toLowerCase() : "";
+    const GHURI_QUALITY_PRESETS: Record<string, { height: number; crf: string; maxrate: string; bufsize: string; audioBitrate: string }> = {
+      "1080p": { height: 1080, crf: "23", maxrate: "4200k", bufsize: "8400k", audioBitrate: "192k" },
+      "720p": { height: 720, crf: "24", maxrate: "2200k", bufsize: "4400k", audioBitrate: "128k" },
+      "480p": { height: 480, crf: "26", maxrate: "1100k", bufsize: "2200k", audioBitrate: "96k" },
+      "360p": { height: 360, crf: "28", maxrate: "600k", bufsize: "1200k", audioBitrate: "64k" },
+    };
+    const qualityPreset = Object.prototype.hasOwnProperty.call(GHURI_QUALITY_PRESETS, rawQuality)
+      ? GHURI_QUALITY_PRESETS[rawQuality]
+      : null;
+
+    const wantTranscode =
+      Boolean(qualityPreset) || req.query.transcode === "1" || req.query.transcode === "true";
     const wantDownload = req.query.download === "1";
 
-    // Mode A: FFmpeg Live Remux (Dolby/DTS/HEVC Chrome fix OR explicit audio-track switching e.g. Hindi <-> English)
+    // Mode A: FFmpeg Live Remux / Adaptive Quality Scaling (1080p/720p/480p/360p + Dolby/DTS/HEVC fix + audio track switching)
     if (wantTranscode && !wantDownload) {
       if (!HAS_FFMPEG) {
         return res.status(501).send("Live transcode is unavailable on this host.");
@@ -4026,7 +4060,9 @@ Recommend exactly ONE great movie they would love. Provide response in format:
       const trackRaw = typeof req.query.audioTrack === "string" ? parseInt(req.query.audioTrack, 10) : 0;
       const audioTrack = Number.isFinite(trackRaw) && trackRaw >= 0 && trackRaw <= 12 ? trackRaw : 0;
       const forceVideoTranscode =
-        req.query.transcodeVideo === "true" || /\b(hevc|x265|h\.?265)\b/i.test(decodeURIComponent(normalized));
+        Boolean(qualityPreset) ||
+        req.query.transcodeVideo === "true" ||
+        /\b(hevc|x265|h\.?265)\b/i.test(decodeURIComponent(normalized));
 
       const args: string[] = [
         "-hide_banner",
@@ -4042,12 +4078,22 @@ Recommend exactly ONE great movie they would love. Provide response in format:
         "-i", targetUrl.toString(),
         "-map", "0:v:0",
         "-map", `0:a:${audioTrack}?`,
-        ...(forceVideoTranscode
-          ? ["-c:v", "libx264", "-preset", "ultrafast", "-crf", "23", "-pix_fmt", "yuv420p"]
-          : ["-c:v", "copy"]),
+        ...(qualityPreset
+          ? [
+              "-vf", `scale=-2:'min(ih,${qualityPreset.height})'`,
+              "-c:v", "libx264",
+              "-preset", "ultrafast",
+              "-crf", qualityPreset.crf,
+              "-maxrate", qualityPreset.maxrate,
+              "-bufsize", qualityPreset.bufsize,
+              "-pix_fmt", "yuv420p",
+            ]
+          : forceVideoTranscode
+            ? ["-c:v", "libx264", "-preset", "ultrafast", "-crf", "23", "-pix_fmt", "yuv420p"]
+            : ["-c:v", "copy"]),
         "-c:a", "aac",
         "-ac", "2",
-        "-b:a", "192k",
+        "-b:a", qualityPreset ? qualityPreset.audioBitrate : "192k",
         "-f", "mp4",
         "-movflags", "frag_keyframe+empty_moov+default_base_moof",
         "pipe:1"

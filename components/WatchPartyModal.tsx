@@ -22,6 +22,7 @@ import {
   Volume2,
   Zap,
   Wrench,
+  SlidersHorizontal,
 } from 'lucide-react';
 import {
   Movie,
@@ -58,6 +59,8 @@ import {
 } from '../services/streamService.ts';
 import {
   DirectoryMatchResponse,
+  DirectStreamQuality,
+  DIRECT_QUALITY_OPTIONS,
   getChromeMkvStreamUrl,
   getGhuriStreamUrl,
   GhuriMatchResponse,
@@ -158,6 +161,7 @@ export const WatchPartyModal: React.FC<WatchPartyModalProps> = ({
   const [directoryMatch, setDirectoryMatch] = useState<DirectoryMatchResponse | null>(null);
   const [directoryStatus, setDirectoryStatus] = useState<'idle' | 'checking' | 'matched' | 'not-found'>('idle');
   const [plusUseMkvFix, setPlusUseMkvFix] = useState(false);
+  const [directQuality, setDirectQuality] = useState<DirectStreamQuality>('auto');
   const [remuxStartSec, setRemuxStartSec] = useState(0);
   const [directAutoplayBlocked, setDirectAutoplayBlocked] = useState(false);
   const [directPlaybackError, setDirectPlaybackError] = useState<string | null>(null);
@@ -362,6 +366,7 @@ export const WatchPartyModal: React.FC<WatchPartyModalProps> = ({
 
     setDirectoryMatch(null);
     setPlusUseMkvFix(false);
+    setDirectQuality('auto');
     setRemuxStartSec(0);
     setDirectPlaybackError(null);
     setDirectAutoplayBlocked(false);
@@ -567,23 +572,35 @@ export const WatchPartyModal: React.FC<WatchPartyModalProps> = ({
     if (!activeServer || activeServer.type !== 'video') return null;
     if (activeServer.id === 'ghuri-direct') {
       if (!activeServer.ghuriVideoPath) return null;
-      if (ghuriUseRemux && activeServer.canTranscodeMkv) {
+      if ((ghuriUseRemux && activeServer.canTranscodeMkv) || directQuality !== 'auto') {
         return getGhuriStreamUrl(activeServer.ghuriVideoPath, {
           transcode: true,
           audioTrack: ghuriAudioTrack,
           startSec: remuxStartSec,
+          quality: directQuality,
         });
       }
       return getGhuriStreamUrl(activeServer.ghuriVideoPath);
     }
     if (activeServer.id === 'fsplus-direct') {
-      if (plusUseMkvFix && activeServer.canTranscodeMkv && activeServer.directoryHref) {
-        return getChromeMkvStreamUrl(activeServer.directoryHref, remuxStartSec);
+      const dirHref =
+        activeServer.directoryHref ||
+        (activeServer.rawDirectUrl && isVerifiedFsPlusUrl(activeServer.rawDirectUrl)
+          ? (() => {
+              try {
+                return new URL(activeServer.rawDirectUrl!).pathname;
+              } catch {
+                return null;
+              }
+            })()
+          : null);
+      if (dirHref && ((plusUseMkvFix && activeServer.canTranscodeMkv) || directQuality !== 'auto')) {
+        return getChromeMkvStreamUrl(dirHref, remuxStartSec, false, directQuality);
       }
       return activeServer.rawDirectUrl || activeServer.url || null;
     }
     return activeServer.url || null;
-  }, [activeServer, ghuriUseRemux, ghuriAudioTrack, plusUseMkvFix, remuxStartSec]);
+  }, [activeServer, ghuriUseRemux, ghuriAudioTrack, plusUseMkvFix, directQuality, remuxStartSec]);
 
   // Apply real-time Firestore playback sync (play / pause / timestamp) to native <video> element
   const applyRemoteDirectSync = (targetRoom: WatchPartyRoom | null, forceSeek = false) => {
@@ -1395,6 +1412,32 @@ export const WatchPartyModal: React.FC<WatchPartyModalProps> = ({
                           </select>
                         </div>
                       )}
+
+                    {/* Per-Viewer Quality Switcher (1080p / 720p / 480p / 360p) */}
+                    <div className="flex items-center gap-1 bg-white/[0.08] border border-white/15 rounded-lg px-2 h-7">
+                      <SlidersHorizontal className="w-3 h-3 text-emerald-400 shrink-0" />
+                      <select
+                        aria-label="Stream Quality"
+                        value={directQuality}
+                        onChange={(e) => {
+                          const nextQ = e.target.value as DirectStreamQuality;
+                          const curSec = directVideoRef.current
+                            ? Math.floor(directVideoRef.current.currentTime + remuxStartSec)
+                            : 0;
+                          setRemuxStartSec(nextQ === 'auto' ? 0 : curSec);
+                          setDirectQuality(nextQ);
+                          const opt = DIRECT_QUALITY_OPTIONS.find((o) => o.id === nextQ);
+                          showTempNotice(`Quality: ${opt ? `${opt.label} (${opt.hint})` : nextQ}`);
+                        }}
+                        className="bg-transparent text-[11px] font-semibold text-white focus:outline-none max-w-[95px]"
+                      >
+                        {DIRECT_QUALITY_OPTIONS.map((opt) => (
+                          <option key={opt.id} value={opt.id} className="bg-[#12131a]">
+                            {opt.label}
+                          </option>
+                        ))}
+                      </select>
+                    </div>
 
                     {/* Chrome MKV Audio Fix Toggle */}
                     {activeServer?.canTranscodeMkv && (

@@ -4,7 +4,7 @@ import {
   AlertTriangle, RefreshCw, X, Check, MessageSquare, Maximize2, Minimize2, ChevronDown,
   Globe, Radio, CheckCircle2, Info, ExternalLink, Headphones, Settings, Volume2, Volume1, Download,
   Copy, HardDrive, VolumeX, Wrench, Smartphone, Search, Loader2, FolderOpen, Captions, PictureInPicture2, Gauge,
-  SkipForward, Users
+  SkipForward, Users, SlidersHorizontal
 } from 'lucide-react';
 import { Movie } from '../types.ts';
 import { incrementMovieView } from '../services/storageService.ts';
@@ -35,6 +35,8 @@ import {
   getSubtitleProxyUrl,
   DirectoryItem,
   DirectoryMatchResponse,
+  DirectStreamQuality,
+  DIRECT_QUALITY_OPTIONS,
   getVlcPlayerUrl,
   getAndroidIntentPlayerUrl,
   getChromeMkvStreamUrl,
@@ -199,6 +201,8 @@ const VideoPlayer: React.FC<VideoPlayerProps> = ({
   const [hostCanTranscodeMkv, setHostCanTranscodeMkv] = useState<boolean>(false);
   const [useChromeMkvFix, setUseChromeMkvFix] = useState<boolean>(false);
   const [forceVideoTranscode, setForceVideoTranscode] = useState<boolean>(false);
+  const [directQuality, setDirectQuality] = useState<DirectStreamQuality>('auto');
+  const [showQualityMenu, setShowQualityMenu] = useState<boolean>(false);
   const [mkvIssueReason, setMkvIssueReason] = useState<'no-audio' | 'decode-error' | null>(null);
   const [showMkvBanner, setShowMkvBanner] = useState<boolean>(true);
   const [copiedDirectLink, setCopiedDirectLink] = useState<boolean>(false);
@@ -563,6 +567,8 @@ const VideoPlayer: React.FC<VideoPlayerProps> = ({
     setDirectoryMatch(null);
     setUseChromeMkvFix(false);
     setForceVideoTranscode(false);
+    setDirectQuality('auto');
+    setShowQualityMenu(false);
     setMkvIssueReason(null);
     setShowMkvBanner(true);
     audioCheckDoneRef.current = false;
@@ -834,29 +840,88 @@ const VideoPlayer: React.FC<VideoPlayerProps> = ({
     );
   };
 
+  // Resolve Plus Direct HD directory path even when opened straight from Movie Directory
+  const getPlusDirectoryHref = (srv: StreamServer): string | null => {
+    if (srv.directoryHref) return srv.directoryHref;
+    const raw = srv.rawDirectUrl || srv.url;
+    if (raw && isVerifiedFsPlusUrl(raw)) {
+      try {
+        return new URL(raw).pathname;
+      } catch {
+        return null;
+      }
+    }
+    return null;
+  };
+
+  // Match a native pre-encoded Plus Direct HD alternate file if the folder has one (zero transcode CPU!)
+  const matchedPlusAlternate = useMemo(() => {
+    if (activeServer.id !== 'fsplus-direct' || directQuality === 'auto') return null;
+    const alts = directoryMatch?.alternates || [];
+    if (alts.length === 0) return null;
+    const targetQ = directQuality.toLowerCase();
+    return (
+      alts.find(
+        (item) =>
+          item.directUrl &&
+          isVerifiedFsPlusUrl(item.directUrl) &&
+          item.extension === 'mp4' &&
+          ((item.quality || '').toLowerCase() === targetQ || item.name.toLowerCase().includes(targetQ))
+      ) || null
+    );
+  }, [activeServer.id, directQuality, directoryMatch]);
+
+  const canScaleDirectQuality = useMemo(() => {
+    if (activeServer.id === 'ghuri-direct') {
+      return Boolean(activeServer.ghuriVideoPath);
+    }
+    if (activeServer.id === 'fsplus-direct') {
+      return Boolean(getPlusDirectoryHref(activeServer));
+    }
+    return false;
+  }, [activeServer]);
+
   const resolvedVideoUrl = useMemo(() => {
     if (activeServer.type !== 'video') return null;
     if (activeServer.id === 'streamapi-hls') return hlsStreamUrl;
     if (activeServer.id === 'ghuri-direct') {
       if (!activeServer.ghuriVideoPath) return null;
-      if (ghuriUseRemux && activeServer.canTranscodeMkv) {
+      const needQualityTranscode = directQuality !== 'auto';
+      if ((ghuriUseRemux && activeServer.canTranscodeMkv) || needQualityTranscode) {
         return getGhuriStreamUrl(activeServer.ghuriVideoPath, {
           transcode: true,
           audioTrack: ghuriAudioTrack,
           startSec: remuxSeekOffset,
           transcodeVideo: ghuriForceVideoTranscode,
+          quality: directQuality,
         });
       }
       return getGhuriStreamUrl(activeServer.ghuriVideoPath);
     }
     if (activeServer.id === 'fsplus-direct') {
-      if (useChromeMkvFix && activeServer.canTranscodeMkv && activeServer.directoryHref) {
-        return getChromeMkvStreamUrl(activeServer.directoryHref, remuxSeekOffset, forceVideoTranscode);
+      if (matchedPlusAlternate?.directUrl) {
+        return matchedPlusAlternate.directUrl;
+      }
+      const dirHref = getPlusDirectoryHref(activeServer);
+      const needQualityTranscode = directQuality !== 'auto';
+      if (dirHref && ((useChromeMkvFix && activeServer.canTranscodeMkv) || needQualityTranscode)) {
+        return getChromeMkvStreamUrl(dirHref, remuxSeekOffset, forceVideoTranscode, directQuality);
       }
       return activeServer.rawDirectUrl || activeServer.url || null;
     }
     return activeServer.url || null;
-  }, [activeServer, hlsStreamUrl, useChromeMkvFix, forceVideoTranscode, ghuriUseRemux, ghuriAudioTrack, ghuriForceVideoTranscode, remuxSeekOffset]);
+  }, [
+    activeServer,
+    hlsStreamUrl,
+    useChromeMkvFix,
+    forceVideoTranscode,
+    ghuriUseRemux,
+    ghuriAudioTrack,
+    ghuriForceVideoTranscode,
+    remuxSeekOffset,
+    directQuality,
+    matchedPlusAlternate,
+  ]);
 
   // Reset MKV audio monitor whenever active video source changes
   useEffect(() => {
@@ -1217,8 +1282,39 @@ const VideoPlayer: React.FC<VideoPlayerProps> = ({
   };
 
   const isLiveRemuxMode =
-    (activeServer.id === 'ghuri-direct' && ghuriUseRemux && Boolean(activeServer.canTranscodeMkv)) ||
-    (activeServer.id === 'fsplus-direct' && useChromeMkvFix && Boolean(activeServer.canTranscodeMkv));
+    (activeServer.id === 'ghuri-direct' &&
+      ((ghuriUseRemux && Boolean(activeServer.canTranscodeMkv)) || directQuality !== 'auto')) ||
+    (activeServer.id === 'fsplus-direct' &&
+      !matchedPlusAlternate &&
+      ((useChromeMkvFix && Boolean(activeServer.canTranscodeMkv)) || directQuality !== 'auto'));
+
+  const handleSelectDirectQuality = (nextQuality: DirectStreamQuality) => {
+    if (nextQuality === directQuality) {
+      setShowQualityMenu(false);
+      setShowSettingsMenu(false);
+      return;
+    }
+    const resumeAt = Math.floor(displayCurrentTime);
+    const willUseLiveRemux =
+      nextQuality !== 'auto' ||
+      (activeServer.id === 'ghuri-direct' && ghuriUseRemux && Boolean(activeServer.canTranscodeMkv)) ||
+      (activeServer.id === 'fsplus-direct' && useChromeMkvFix && Boolean(activeServer.canTranscodeMkv));
+
+    setDirectQuality(nextQuality);
+    if (willUseLiveRemux) {
+      setRemuxSeekOffset(resumeAt);
+      pendingNativeSeekRef.current = null;
+    } else {
+      setRemuxSeekOffset(0);
+      pendingNativeSeekRef.current = resumeAt > 2 ? resumeAt : null;
+    }
+    setShowQualityMenu(false);
+    setShowSettingsMenu(false);
+    setIsLoading(true);
+    const opt = DIRECT_QUALITY_OPTIONS.find((o) => o.id === nextQuality);
+    setFailoverNotice(`Quality: ${opt ? `${opt.label} (${opt.hint})` : nextQuality}`);
+    setTimeout(() => setFailoverNotice(null), 2600);
+  };
 
   const effectiveDuration = isLiveRemuxMode
     ? activeServer.durationSeconds && activeServer.durationSeconds > 0
@@ -1248,6 +1344,7 @@ const VideoPlayer: React.FC<VideoPlayerProps> = ({
     setBufferedEnd(0);
     setIsPlaying(false);
     setShowSettingsMenu(false);
+    setShowQualityMenu(false);
   }, [resolvedVideoUrl, activeServerId]);
 
   const togglePlayPause = () => {
@@ -3036,10 +3133,68 @@ const VideoPlayer: React.FC<VideoPlayerProps> = ({
                     )}
                   </button>
 
-                  {/* Settings Gear (Speed, Servers, Audio Tracks, MKV Fix, Download, Report) */}
+                  {/* Quick Video Quality Selector (for Ghuri Direct HD & Plus Direct HD) */}
+                  {canScaleDirectQuality && (
+                    <div className="relative">
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setShowSettingsMenu(false);
+                          setShowQualityMenu((prev) => !prev);
+                        }}
+                        className={`h-8 px-2.5 rounded-lg border text-[11px] font-bold flex items-center gap-1 transition active:scale-95 whitespace-nowrap ${
+                          directQuality !== 'auto'
+                            ? 'bg-[#e50914] border-[#e50914] text-white'
+                            : 'bg-white/10 hover:bg-white/20 border-white/15 text-white/90'
+                        }`}
+                        title="Change Video Quality (1080p / 720p / 480p / 360p)"
+                        aria-label="Video Quality"
+                      >
+                        <SlidersHorizontal className="w-3.5 h-3.5" />
+                        <span>{directQuality === 'auto' ? 'HD' : directQuality}</span>
+                      </button>
+
+                      {showQualityMenu && (
+                        <div
+                          onClick={(e) => e.stopPropagation()}
+                          className="absolute bottom-11 right-0 z-[80] w-48 bg-[#141414]/95 backdrop-blur-xl border border-white/15 rounded-xl shadow-2xl p-1.5 space-y-0.5 text-xs"
+                        >
+                          <div className="px-2.5 py-1.5 text-[11px] font-semibold text-white/60 border-b border-white/10">
+                            Video Quality
+                          </div>
+                          {DIRECT_QUALITY_OPTIONS.map((opt) => (
+                            <button
+                              key={opt.id}
+                              type="button"
+                              onClick={() => handleSelectDirectQuality(opt.id)}
+                              className={`w-full px-2.5 py-2 rounded-lg flex items-center justify-between text-left transition ${
+                                directQuality === opt.id
+                                  ? 'bg-[#e50914] text-white font-bold'
+                                  : 'text-white/85 hover:bg-white/10 font-medium'
+                              }`}
+                            >
+                              <span>{opt.label}</span>
+                              <span
+                                className={`text-[10px] ${
+                                  directQuality === opt.id ? 'text-white/90' : 'text-white/50'
+                                }`}
+                              >
+                                {opt.hint}
+                              </span>
+                            </button>
+                          ))}
+                        </div>
+                      )}
+                    </div>
+                  )}
+
+                  {/* Settings Gear (Speed, Quality, Servers, Audio Tracks, MKV Fix, Download, Report) */}
                   <button
                     type="button"
-                    onClick={() => setShowSettingsMenu((prev) => !prev)}
+                    onClick={() => {
+                      setShowQualityMenu(false);
+                      setShowSettingsMenu((prev) => !prev);
+                    }}
                     className={`min-w-[38px] min-h-[40px] sm:min-w-[40px] flex items-center justify-center transition active:scale-90 ${
                       showSettingsMenu ? 'text-white rotate-45' : 'text-white/85 hover:text-white'
                     }`}
@@ -3148,6 +3303,38 @@ const VideoPlayer: React.FC<VideoPlayerProps> = ({
               </span>
               <span className="text-white/60 tabular-nums">S{season} · E{episode}</span>
             </button>
+          )}
+
+          {/* Video Quality (for Ghuri Direct HD & Plus Direct HD) */}
+          {canScaleDirectQuality && (
+            <div className="px-3 py-2 space-y-1.5 border-t border-white/5">
+              <div className="flex items-center justify-between text-white/70 font-medium">
+                <span className="flex items-center gap-2">
+                  <SlidersHorizontal className="w-4 h-4" />
+                  <span>Video Quality</span>
+                </span>
+                <span className="text-[11px] text-white/50">
+                  {DIRECT_QUALITY_OPTIONS.find((o) => o.id === directQuality)?.label || 'Original'}
+                </span>
+              </div>
+              <div className="grid grid-cols-5 gap-1">
+                {DIRECT_QUALITY_OPTIONS.map((opt) => (
+                  <button
+                    key={opt.id}
+                    type="button"
+                    onClick={() => handleSelectDirectQuality(opt.id)}
+                    className={`py-1.5 rounded-lg text-[11px] font-semibold tabular-nums transition ${
+                      directQuality === opt.id
+                        ? 'bg-[#e50914] text-white'
+                        : 'bg-white/5 hover:bg-white/15 text-white/80'
+                    }`}
+                    title={`${opt.label} (${opt.hint})`}
+                  >
+                    {opt.shortLabel}
+                  </button>
+                ))}
+              </div>
+            </div>
           )}
 
           {/* Playback Speed (for Direct Video) */}

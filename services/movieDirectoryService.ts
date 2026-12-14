@@ -638,11 +638,32 @@ export function getAndroidIntentPlayerUrl(directUrl: string, title?: string): st
   return `intent://${withoutScheme}#Intent;scheme=https;type=video/*${titleParam};end`;
 }
 
-export function getChromeMkvStreamUrl(videoHref: string, startSec: number = 0, transcodeVideo: boolean = false): string {
+export type DirectStreamQuality = 'auto' | '1080p' | '720p' | '480p' | '360p';
+
+export const DIRECT_QUALITY_OPTIONS: {
+  id: DirectStreamQuality;
+  label: string;
+  shortLabel: string;
+  hint: string;
+}[] = [
+  { id: 'auto', label: 'Original', shortLabel: 'Auto', hint: 'Source HD' },
+  { id: '1080p', label: '1080p', shortLabel: '1080p', hint: 'Full HD' },
+  { id: '720p', label: '720p', shortLabel: '720p', hint: 'HD' },
+  { id: '480p', label: '480p', shortLabel: '480p', hint: 'SD' },
+  { id: '360p', label: '360p', shortLabel: '360p', hint: 'Data Saver' },
+];
+
+export function getChromeMkvStreamUrl(
+  videoHref: string,
+  startSec: number = 0,
+  transcodeVideo: boolean = false,
+  quality: DirectStreamQuality = 'auto'
+): string {
   const qs = new URLSearchParams();
   qs.set('path', videoHref);
   if (startSec > 0) qs.set('start', String(Math.floor(startSec)));
   if (transcodeVideo) qs.set('transcodeVideo', 'true');
+  if (quality && quality !== 'auto') qs.set('quality', quality);
   return `/api/directory/stream?${qs.toString()}`;
 }
 
@@ -792,12 +813,21 @@ export async function resolveGhuriItem(
 
 export function getGhuriStreamUrl(
   videoPath: string,
-  options?: { transcode?: boolean; audioTrack?: number; startSec?: number; transcodeVideo?: boolean; download?: boolean }
+  options?: {
+    transcode?: boolean;
+    audioTrack?: number;
+    startSec?: number;
+    transcodeVideo?: boolean;
+    download?: boolean;
+    quality?: DirectStreamQuality;
+  }
 ): string {
   const qs = new URLSearchParams();
   qs.set('action', 'stream');
   qs.set('path', videoPath);
-  if (options?.transcode) qs.set('transcode', '1');
+  const hasQuality = Boolean(options?.quality && options.quality !== 'auto');
+  if (options?.transcode || hasQuality) qs.set('transcode', '1');
+  if (hasQuality && options?.quality) qs.set('quality', options.quality);
   if (typeof options?.audioTrack === 'number' && options.audioTrack >= 0) {
     qs.set('audioTrack', String(Math.floor(options.audioTrack)));
   }
