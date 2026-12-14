@@ -252,8 +252,12 @@ const App: React.FC = () => {
         setActivePlatform(null);
       }
 
-      if (playingMovieRef.current || selectedMovieRef.current || showUploadModalRef.current) {
+      if (playingMovieRef.current) {
         setPlayingMovie(null);
+        return;
+      }
+
+      if (selectedMovieRef.current || showUploadModalRef.current) {
         setSelectedMovie(null);
         setShowUploadModal(false);
         setEditingMovie(null);
@@ -516,7 +520,9 @@ const App: React.FC = () => {
   };
 
   const handlePlay = (movie: Movie) => {
-    setSelectedMovie(null);
+    if (selectedMovieRef.current && selectedMovieRef.current.id !== movie.id) {
+      setSelectedMovie(null);
+    }
     setPlayingMovie(movie);
     pushState({ v: movie.id, autoplay: 'true' });
   };
@@ -1068,7 +1074,7 @@ const App: React.FC = () => {
         </div>
       )}
 
-      {selectedMovie && (
+      {selectedMovie && !playingMovie && (
         activePlatform ? (
           <PlatformMovieDetailsModal
             movie={selectedMovie}
@@ -1079,8 +1085,6 @@ const App: React.FC = () => {
               clearModalUrl();
             }}
             onPlay={(movieToPlay, s, ep) => {
-              setSelectedMovie(null);
-              clearModalUrl();
               handlePlay({
                 ...movieToPlay,
                 initialSeason: s ?? movieToPlay.initialSeason,
@@ -1120,7 +1124,14 @@ const App: React.FC = () => {
           movie={playingMovie} 
           onClose={() => {
             setPlayingMovie(null);
-            clearModalUrl();
+            if (selectedMovieRef.current) {
+              const url = new URL(window.location.href);
+              url.searchParams.set('v', selectedMovieRef.current.id);
+              url.searchParams.set('autoplay', 'false');
+              window.history.replaceState({}, '', url.toString());
+            } else {
+              clearModalUrl();
+            }
           }}
           onOpenChat={() => {
             setChatTab('community');

@@ -29,7 +29,10 @@ import {
   PrimeVideoLogo,
   AppleTvLogo,
   MaxLogo,
-  HuluLogo
+  HuluLogo,
+  CrunchyrollLogo,
+  SonyLivLogo,
+  Zee5Logo
 } from './PlatformLogos.tsx';
 import {
   CURATED_INDIAN_BLOCKBUSTERS,
@@ -417,7 +420,10 @@ export const JioHotstarReplica: React.FC<JioHotstarReplicaProps> = ({
     { id: 'prime', name: 'Prime Video', logo: <PrimeVideoLogo className="h-4" /> },
     { id: 'appletv', name: 'Apple TV+', logo: <AppleTvLogo className="h-4" /> },
     { id: 'max', name: 'Max', logo: <MaxLogo className="h-4" /> },
-    { id: 'hulu', name: 'Hulu', logo: <HuluLogo className="h-4" /> }
+    { id: 'hulu', name: 'Hulu', logo: <HuluLogo className="h-4" /> },
+    { id: 'crunchyroll', name: 'Crunchyroll', logo: <CrunchyrollLogo className="h-4" /> },
+    { id: 'sonyliv', name: 'SonyLIV', logo: <SonyLivLogo className="h-4" /> },
+    { id: 'zee5', name: 'ZEE5', logo: <Zee5Logo className="h-4" /> }
   ];
 
   const profiles = [

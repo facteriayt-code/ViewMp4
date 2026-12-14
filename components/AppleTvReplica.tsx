@@ -30,7 +30,10 @@ import {
   PrimeVideoLogo,
   JioHotstarLogo,
   MaxLogo,
-  HuluLogo
+  HuluLogo,
+  CrunchyrollLogo,
+  SonyLivLogo,
+  Zee5Logo
 } from './PlatformLogos.tsx';
 
 interface AppleTvReplicaProps {
@@ -571,6 +574,27 @@ export const AppleTvReplica: React.FC<AppleTvReplicaProps> = ({
         art: findArt('hulu', /the bear|shogun|only murders/i, 13),
         footerBg: '#091c12',
         onClick: () => onSelectPlatform('hulu')
+      },
+      {
+        id: 'crunchyroll',
+        label: 'Crunchyroll',
+        art: findArt('crunchyroll', /jujutsu|demon slayer|one piece|attack on titan|solo leveling/i, 15),
+        footerBg: '#1c1008',
+        onClick: () => onSelectPlatform('crunchyroll')
+      },
+      {
+        id: 'sonyliv',
+        label: 'SonyLIV',
+        art: findArt('sonyliv', /scam|gullak|maharani|rocket boys|tanaav/i, 17),
+        footerBg: '#1a1409',
+        onClick: () => onSelectPlatform('sonyliv')
+      },
+      {
+        id: 'zee5',
+        label: 'ZEE5',
+        art: findArt('zee5', /rrr|gadar|uri|sam bahadur|taaza khabar/i, 19),
+        footerBg: '#160921',
+        onClick: () => onSelectPlatform('zee5')
       }
     ];
   }, [appleCatalog, movies, onSelectPlatform]);
@@ -700,7 +724,7 @@ export const AppleTvReplica: React.FC<AppleTvReplicaProps> = ({
           </button>
 
           {showProfileMenu && (
-            <div className="absolute right-0 top-12 w-60 bg-[#1c1c1e]/98 backdrop-blur-2xl border border-white/15 rounded-2xl shadow-[0_24px_64px_rgba(0,0,0,0.95)] p-1.5 z-50">
+            <div className="absolute right-0 top-12 w-60 max-h-[75vh] overflow-y-auto bg-[#1c1c1e]/98 backdrop-blur-2xl border border-white/15 rounded-2xl shadow-[0_24px_64px_rgba(0,0,0,0.95)] p-1.5 z-50">
               <button
                 type="button"
                 onClick={() => {
@@ -725,7 +749,10 @@ export const AppleTvReplica: React.FC<AppleTvReplicaProps> = ({
                   { id: 'prime', label: 'Prime Video', logo: <PrimeVideoLogo className="h-4 scale-75 origin-left" /> },
                   { id: 'disney', label: 'JioHotstar', logo: <JioHotstarLogo className="h-4 scale-75 origin-left" /> },
                   { id: 'max', label: 'Max', logo: <MaxLogo className="h-4 scale-75 origin-left" /> },
-                  { id: 'hulu', label: 'Hulu', logo: <HuluLogo className="h-4 scale-75 origin-left" /> }
+                  { id: 'hulu', label: 'Hulu', logo: <HuluLogo className="h-4 scale-75 origin-left" /> },
+                  { id: 'crunchyroll', label: 'Crunchyroll', logo: <CrunchyrollLogo className="h-4 scale-75 origin-left" /> },
+                  { id: 'sonyliv', label: 'SonyLIV', logo: <SonyLivLogo className="h-4 scale-75 origin-left" /> },
+                  { id: 'zee5', label: 'ZEE5', logo: <Zee5Logo className="h-4 scale-75 origin-left" /> }
                 ] as const
               ).map((p) => (
                 <button
@@ -938,6 +965,21 @@ export const AppleTvReplica: React.FC<AppleTvReplicaProps> = ({
                       {channel.id === 'hulu' && (
                         <span className="text-[20px] font-black tracking-tight text-[#1CE783] lowercase leading-none">
                           hulu
+                        </span>
+                      )}
+                      {channel.id === 'crunchyroll' && (
+                        <span className="text-[14px] font-extrabold tracking-tight text-[#F47521] lowercase leading-none">
+                          crunchyroll
+                        </span>
+                      )}
+                      {channel.id === 'sonyliv' && (
+                        <span className="text-[15px] font-extrabold tracking-tight text-[#FF9E00] leading-none">
+                          SonyLIV
+                        </span>
+                      )}
+                      {channel.id === 'zee5' && (
+                        <span className="text-[16px] font-black tracking-wider text-white uppercase leading-none">
+                          ZEE5
                         </span>
                       )}
                     </div>

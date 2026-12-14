@@ -582,7 +582,7 @@ export const HuluReplica: React.FC<HuluReplicaProps> = ({
             </button>
 
             {showProfileMenu && (
-              <div className="absolute right-0 top-12 w-60 bg-[#151821]/98 backdrop-blur-2xl border border-white/15 rounded-2xl shadow-[0_24px_64px_rgba(0,0,0,0.95)] p-1.5 z-50">
+              <div className="absolute right-0 top-12 w-60 max-h-[75vh] overflow-y-auto bg-[#151821]/98 backdrop-blur-2xl border border-white/15 rounded-2xl shadow-[0_24px_64px_rgba(0,0,0,0.95)] p-1.5 z-50">
                 <button
                   type="button"
                   onClick={() => {
@@ -607,7 +607,10 @@ export const HuluReplica: React.FC<HuluReplicaProps> = ({
                     { id: 'prime', label: 'Prime Video' },
                     { id: 'disney', label: 'JioHotstar' },
                     { id: 'appletv', label: 'Apple TV+' },
-                    { id: 'max', label: 'Max' }
+                    { id: 'max', label: 'Max' },
+                    { id: 'crunchyroll', label: 'Crunchyroll' },
+                    { id: 'sonyliv', label: 'SonyLIV' },
+                    { id: 'zee5', label: 'ZEE5' }
                   ] as const
                 ).map((p) => (
                   <button

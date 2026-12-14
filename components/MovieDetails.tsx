@@ -620,7 +620,7 @@ export const MovieDetails: React.FC<MovieDetailsProps> = ({
             </div>
 
             {/* Action Buttons Row */}
-            <div className="flex items-center gap-4 mt-2 md:mt-6">
+            <div className="flex flex-wrap items-center gap-3 sm:gap-4 mt-2 md:mt-6">
               {/* Circular Watch Now Button */}
               <button
                 type="button"
@@ -647,42 +647,6 @@ export const MovieDetails: React.FC<MovieDetailsProps> = ({
                       : isTv ? 'TV Series' : 'Movie'}
                 </span>
               </div>
-
-              {/* Bookmark Button */}
-              <button
-                type="button"
-                onClick={toggleBookmark}
-                className={`w-11 h-11 md:w-12 md:h-12 rounded-full flex items-center justify-center border transition-all duration-300 active:scale-95 ${
-                  isBookmarked ? 'bg-red-600 border-red-500 text-white shadow-lg shadow-red-600/30' : 'bg-white/10 hover:bg-white/20 border-white/20 text-white backdrop-blur-md'
-                }`}
-                title={isBookmarked ? "Saved in Watchlist" : "Save to Watchlist"}
-              >
-                <Bookmark className={`w-4 h-4 md:w-5 md:h-5 ${isBookmarked ? 'fill-current' : ''}`} />
-              </button>
-
-              {/* Like Button */}
-              <button
-                type="button"
-                onClick={handleToggleLike}
-                className={`w-11 h-11 md:w-12 md:h-12 rounded-full flex items-center justify-center border transition-all duration-300 active:scale-95 ${
-                  isLiked ? 'bg-red-600 border-red-500 text-white shadow-lg shadow-red-600/30' : 'bg-white/10 hover:bg-white/20 border-white/20 text-white backdrop-blur-md'
-                }`}
-                title={isLiked ? "Liked (Saved in Account)" : "Like this title"}
-              >
-                <Heart className={`w-4 h-4 md:w-5 md:h-5 ${isLiked ? 'fill-current' : ''}`} />
-              </button>
-
-              {/* Share Button */}
-              <button
-                type="button"
-                onClick={handleShare}
-                className={`w-11 h-11 md:w-12 md:h-12 rounded-full flex items-center justify-center border transition-all duration-300 active:scale-95 ${
-                  copied ? 'bg-emerald-600 border-emerald-500 text-white' : 'bg-white/10 hover:bg-white/20 border-white/20 text-white backdrop-blur-md'
-                }`}
-                title="Share link"
-              >
-                {copied ? <Check className="w-4 h-4 md:w-5 md:h-5" /> : <Share2 className="w-4 h-4 md:w-5 md:h-5" />}
-              </button>
 
               {/* Add to Custom Playlist Button */}
               {onAddToPlaylist && (

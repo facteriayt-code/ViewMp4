@@ -22,7 +22,10 @@ import {
   DisneyPlusLogo,
   AppleTvLogo,
   MaxLogo,
-  HuluLogo
+  HuluLogo,
+  CrunchyrollLogo,
+  SonyLivLogo,
+  Zee5Logo
 } from './PlatformLogos.tsx';
 import {
   getPlatformTop10,
@@ -430,10 +433,13 @@ export const NetflixReplica: React.FC<NetflixReplicaProps> = ({
 
   const ottApps: { id: PlatformId; name: string; accent: string; logo: React.ReactNode }[] = [
     { id: 'prime', name: 'Prime Video', accent: 'from-[#00A8E1]/50 to-transparent', logo: <PrimeVideoLogo className="h-5" /> },
-    { id: 'disney', name: 'Disney+', accent: 'from-[#113CCF]/60 to-transparent', logo: <DisneyPlusLogo className="h-5" /> },
+    { id: 'disney', name: 'JioHotstar', accent: 'from-[#E11D74]/55 to-transparent', logo: <DisneyPlusLogo className="h-5" /> },
     { id: 'appletv', name: 'Apple TV+', accent: 'from-white/40 to-transparent', logo: <AppleTvLogo className="h-5" /> },
     { id: 'max', name: 'Max', accent: 'from-[#7B2CBF]/60 to-transparent', logo: <MaxLogo className="h-5" /> },
-    { id: 'hulu', name: 'Hulu', accent: 'from-[#1CE783]/50 to-transparent', logo: <HuluLogo className="h-5" /> }
+    { id: 'hulu', name: 'Hulu', accent: 'from-[#1CE783]/50 to-transparent', logo: <HuluLogo className="h-5" /> },
+    { id: 'crunchyroll', name: 'Crunchyroll', accent: 'from-[#F47521]/55 to-transparent', logo: <CrunchyrollLogo className="h-5" /> },
+    { id: 'sonyliv', name: 'SonyLIV', accent: 'from-[#FF9E00]/55 to-transparent', logo: <SonyLivLogo className="h-5" /> },
+    { id: 'zee5', name: 'ZEE5', accent: 'from-[#8230C6]/60 to-transparent', logo: <Zee5Logo className="h-5" /> }
   ];
 
   // Helper to render standard Netflix poster row (matches Screenshots 1 & 3)
