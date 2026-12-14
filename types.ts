@@ -194,3 +194,47 @@ export interface ShowEpisodeProgress {
   updatedAt: number;
 }
 
+export interface WatchPartyPollOption {
+  id: string;
+  movieId: string;
+  title: string;
+  poster?: string;
+  year?: number;
+  isTv?: boolean;
+  tmdbId?: number;
+}
+
+export interface WatchPartyPoll {
+  id: string;
+  question: string;
+  creatorId: string;
+  creatorName: string;
+  status: 'open' | 'closed';
+  winnerOptionId?: string;
+  options: WatchPartyPollOption[];
+  createdAt: number;
+  updatedAt: number;
+}
+
+export interface WatchPartyPollVote {
+  id: string;
+  voterId: string;
+  voterName: string;
+  optionId: string;
+  updatedAt: number;
+}
+
+export interface TitleReview {
+  id: string;
+  movieId: string;
+  movieTitle: string;
+  authorId: string;
+  authorName: string;
+  authorAvatar?: string;
+  rating: number;
+  text: string;
+  hasSpoiler: boolean;
+  createdAt: number;
+}
+
+

@@ -667,6 +667,41 @@ export function getChromeMkvStreamUrl(
   return `/api/directory/stream?${qs.toString()}`;
 }
 
+export function getDirectoryDownloadUrl(
+  videoHref: string,
+  options?: {
+    quality?: DirectStreamQuality;
+    filename?: string;
+  }
+): string {
+  const qs = new URLSearchParams();
+  qs.set('path', videoHref);
+  qs.set('download', '1');
+  if (options?.quality && options.quality !== 'auto') {
+    qs.set('quality', options.quality);
+  }
+  if (options?.filename && options.filename.trim()) {
+    qs.set('filename', options.filename.trim().slice(0, 110));
+  }
+  return `/api/directory/stream?${qs.toString()}`;
+}
+
+export function buildDownloadTitle(
+  title: string,
+  options?: { year?: number | string | null; isTv?: boolean; season?: number; episode?: number }
+): string {
+  const cleanTitle = (title || 'Video').replace(/[^a-zA-Z0-9 ._\-()]/g, '').trim() || 'Video';
+  if (options?.isTv && options.season && options.episode) {
+    const s = String(options.season).padStart(2, '0');
+    const e = String(options.episode).padStart(2, '0');
+    return `${cleanTitle} S${s}E${e}`;
+  }
+  if (options?.year) {
+    return `${cleanTitle} (${options.year})`;
+  }
+  return cleanTitle;
+}
+
 // ============================================================
 // GHURI HINDI/HD DIRECT SERVER (http://103.96.104.6)
 // ============================================================
@@ -820,6 +855,7 @@ export function getGhuriStreamUrl(
     transcodeVideo?: boolean;
     download?: boolean;
     quality?: DirectStreamQuality;
+    filename?: string;
   }
 ): string {
   const qs = new URLSearchParams();
@@ -834,6 +870,9 @@ export function getGhuriStreamUrl(
   if (options?.startSec && options.startSec > 0) qs.set('start', String(Math.floor(options.startSec)));
   if (options?.transcodeVideo) qs.set('transcodeVideo', 'true');
   if (options?.download) qs.set('download', '1');
+  if (options?.filename && options.filename.trim()) {
+    qs.set('filename', options.filename.trim().slice(0, 110));
+  }
   return `/api/ghuri?${qs.toString()}`;
 }
 

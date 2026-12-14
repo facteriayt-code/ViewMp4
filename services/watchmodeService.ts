@@ -517,6 +517,7 @@ export interface TmdbFullMovieDetails {
     backdropPath: string | null;
   } | null;
   director?: string;
+  directors?: CastMember[];
   productionCompanies?: string[];
   recommendations: Movie[];
   tagline?: string;
@@ -666,9 +667,25 @@ export const fetchTmdbFullMovieDetails = async (movie: Movie): Promise<TmdbFullM
       };
     }
 
-    // 7. Director & Crew
-    const director = data.credits?.crew?.find((c: any) => c.job === 'Director')?.name ||
-                     data.created_by?.map((c: any) => c.name).join(', ') || null;
+    // 7. Director & Crew (capture IDs + profile photos for clickable Director pages)
+    const rawDirectors = [
+      ...(data.credits?.crew || []).filter((c: any) => c.job === 'Director'),
+      ...(Array.isArray(data.created_by) ? data.created_by : []),
+    ];
+    const seenDirectorIds = new Set<number>();
+    const directors: CastMember[] = [];
+    for (const d of rawDirectors) {
+      if (d?.id && !seenDirectorIds.has(d.id)) {
+        seenDirectorIds.add(d.id);
+        directors.push({
+          id: d.id,
+          name: d.name,
+          character: d.job || 'Creator',
+          profilePath: d.profile_path ? `https://image.tmdb.org/t/p/w185${d.profile_path}` : null,
+        });
+      }
+    }
+    const director = directors.map((d) => d.name).join(', ') || null;
 
     // 8. Production Companies
     const productionCompanies = (data.production_companies || []).slice(0, 4).map((p: any) => p.name);
@@ -701,7 +718,8 @@ export const fetchTmdbFullMovieDetails = async (movie: Movie): Promise<TmdbFullM
       certification,
       cast,
       collection,
-      director,
+      director: director || undefined,
+      directors,
       productionCompanies,
       recommendations,
       tagline: data.tagline,
@@ -896,4 +914,241 @@ export const fetchSeasonEpisodes = async (
     };
   });
 };
+
+// ============================================================
+// ACTOR, DIRECTOR & FRANCHISE / COLLECTION API
+// ============================================================
+
+export interface PersonCreditItem {
+  movie: Movie;
+  role: string;
+  department: 'acting' | 'directing';
+  popularity: number;
+  releaseDate: string;
+}
+
+export interface TmdbPersonProfile {
+  id: number;
+  name: string;
+  biography: string;
+  birthday: string | null;
+  deathday: string | null;
+  placeOfBirth: string | null;
+  knownForDepartment: string;
+  profilePath: string | null;
+  popularity: number;
+  actingCredits: PersonCreditItem[];
+  directingCredits: PersonCreditItem[];
+}
+
+export interface TmdbFranchiseCollection {
+  id: number;
+  name: string;
+  overview: string;
+  posterPath: string | null;
+  backdropPath: string | null;
+  parts: Array<{
+    movie: Movie;
+    releaseDate: string;
+    order: number;
+  }>;
+  avgRating: number;
+  yearSpan: string;
+}
+
+export interface CuratedFranchiseEntry {
+  id: number;
+  name: string;
+  subtitle: string;
+  category: 'Hollywood' | 'Indian' | 'Sci-Fi & Fantasy';
+}
+
+export const CURATED_FRANCHISES: CuratedFranchiseEntry[] = [
+  { id: 86311, name: 'The Avengers', subtitle: 'Marvel Cinematic Universe', category: 'Sci-Fi & Fantasy' },
+  { id: 531241, name: 'Spider-Man (MCU)', subtitle: 'Homecoming Trilogy', category: 'Sci-Fi & Fantasy' },
+  { id: 1241, name: 'Harry Potter', subtitle: 'Wizarding World Saga', category: 'Sci-Fi & Fantasy' },
+  { id: 404609, name: 'John Wick', subtitle: 'High Table Action Saga', category: 'Hollywood' },
+  { id: 263, name: 'The Dark Knight', subtitle: 'Christopher Nolan Trilogy', category: 'Hollywood' },
+  { id: 9485, name: 'Fast & Furious', subtitle: 'Global Street-Heist Saga', category: 'Hollywood' },
+  { id: 10, name: 'Star Wars', subtitle: 'Skywalker Saga', category: 'Sci-Fi & Fantasy' },
+  { id: 119, name: 'The Lord of the Rings', subtitle: 'Middle-earth Trilogy', category: 'Sci-Fi & Fantasy' },
+  { id: 87359, name: 'Mission: Impossible', subtitle: 'IMF Espionage Saga', category: 'Hollywood' },
+  { id: 726871, name: 'Dune', subtitle: 'Denis Villeneuve Saga', category: 'Sci-Fi & Fantasy' },
+  { id: 87096, name: 'Avatar', subtitle: 'Pandora Epic', category: 'Sci-Fi & Fantasy' },
+  { id: 328, name: 'Jurassic Park', subtitle: 'Prehistoric Thriller Saga', category: 'Hollywood' },
+  { id: 425169, name: 'Tiger (YRF Spy)', subtitle: 'Indian Espionage Universe', category: 'Indian' },
+  { id: 424202, name: 'Baahubali', subtitle: 'S. S. Rajamouli Epic', category: 'Indian' },
+  { id: 894518, name: 'K.G.F', subtitle: 'Prashanth Neel Action Saga', category: 'Indian' },
+  { id: 313086, name: 'The Conjuring', subtitle: 'Supernatural Horror Universe', category: 'Hollywood' },
+];
+
+const personCache = new Map<number, { data: TmdbPersonProfile; expiresAt: number }>();
+const collectionCache = new Map<number, { data: TmdbFranchiseCollection; expiresAt: number }>();
+
+const rawCreditToMovie = (item: any, idx: number): Movie => {
+  const isTv = item.media_type === 'tv' || (!item.title && Boolean(item.name));
+  const title = item.title || item.name || 'Untitled';
+  const releaseDate = item.release_date || item.first_air_date || '';
+  const year = releaseDate ? parseInt(releaseDate.slice(0, 4), 10) : new Date().getFullYear();
+  const mainGenreId = Array.isArray(item.genre_ids) && item.genre_ids[0] ? item.genre_ids[0] : 18;
+  const genre = TMDB_GENRES[mainGenreId] || (isTv ? 'TV Series' : 'Feature Film');
+  const poster = item.poster_path
+    ? `https://image.tmdb.org/t/p/w500${item.poster_path}`
+    : item.backdrop_path
+      ? `https://image.tmdb.org/t/p/w780${item.backdrop_path}`
+      : 'https://images.unsplash.com/photo-1594909122845-11baa439b7bf?q=80&w=780&auto=format&fit=crop';
+  const backdrop = item.backdrop_path
+    ? `https://image.tmdb.org/t/p/w1280${item.backdrop_path}`
+    : poster;
+
+  return {
+    id: `tmdb_${isTv ? 'tv_' : ''}${item.id}`,
+    title,
+    description: item.overview || 'Acclaimed title from The Movie Database.',
+    thumbnail: poster,
+    poster,
+    backdrop,
+    videoUrl: SAMPLE_STREAMS[idx % SAMPLE_STREAMS.length],
+    genre,
+    year: Number.isFinite(year) ? year : new Date().getFullYear(),
+    rating: item.vote_average && item.vote_average >= 8 ? 'R' : isTv ? 'TV-14' : 'PG-13',
+    views: Math.round((item.popularity || 20) * 18000),
+    userRating: item.vote_average ? Math.round(item.vote_average * 10) / 10 : 7.4,
+    criticScore: item.vote_average ? Math.round(item.vote_average * 10) : 76,
+    isTv,
+    tmdbId: item.id,
+    watchmodeId: item.id,
+    initialSeason: isTv ? 1 : undefined,
+    initialEpisode: isTv ? 1 : undefined,
+  };
+};
+
+export const fetchTmdbPersonDetails = async (personId: number): Promise<TmdbPersonProfile | null> => {
+  if (!Number.isFinite(personId) || personId <= 0) return null;
+  const cached = personCache.get(personId);
+  if (cached && Date.now() < cached.expiresAt) return cached.data;
+
+  try {
+    const res = await fetchWithTimeout(
+      `${TMDB_BASE_URL}/person/${personId}?api_key=${TMDB_CLIENT_KEY}&append_to_response=combined_credits`,
+      6000
+    );
+    if (!res.ok) return null;
+    const data = await res.json();
+
+    const dedupeCredits = (
+      rawList: any[],
+      department: 'acting' | 'directing'
+    ): PersonCreditItem[] => {
+      const seen = new Set<string>();
+      const out: PersonCreditItem[] = [];
+      for (let i = 0; i < rawList.length; i++) {
+        const item = rawList[i];
+        if (!item?.id || (!item.title && !item.name)) continue;
+        if (item.media_type && item.media_type !== 'movie' && item.media_type !== 'tv') continue;
+        const key = `${item.media_type || 'movie'}_${item.id}`;
+        if (seen.has(key)) continue;
+        seen.add(key);
+        const releaseDate = item.release_date || item.first_air_date || '';
+        out.push({
+          movie: rawCreditToMovie(item, i),
+          role: department === 'acting' ? (item.character || 'Cast') : (item.job || 'Director'),
+          department,
+          popularity: typeof item.popularity === 'number' ? item.popularity : 0,
+          releaseDate,
+        });
+      }
+      return out.sort((a, b) => b.popularity - a.popularity);
+    };
+
+    const rawCast = Array.isArray(data.combined_credits?.cast) ? data.combined_credits.cast : [];
+    const rawCrew = (Array.isArray(data.combined_credits?.crew) ? data.combined_credits.crew : []).filter(
+      (c: any) => ['Director', 'Creator', 'Executive Producer', 'Writer', 'Screenplay'].includes(c.job)
+    );
+
+    const profile: TmdbPersonProfile = {
+      id: data.id,
+      name: data.name || 'Artist',
+      biography: data.biography || '',
+      birthday: data.birthday || null,
+      deathday: data.deathday || null,
+      placeOfBirth: data.place_of_birth || null,
+      knownForDepartment: data.known_for_department || 'Acting',
+      profilePath: data.profile_path ? `https://image.tmdb.org/t/p/w500${data.profile_path}` : null,
+      popularity: typeof data.popularity === 'number' ? data.popularity : 0,
+      actingCredits: dedupeCredits(rawCast, 'acting').slice(0, 80),
+      directingCredits: dedupeCredits(rawCrew, 'directing').slice(0, 60),
+    };
+
+    personCache.set(personId, { data: profile, expiresAt: Date.now() + DETAILS_CACHE_TTL_MS });
+    return profile;
+  } catch (err) {
+    console.warn('Error fetching TMDB person details:', err);
+    return null;
+  }
+};
+
+export const fetchTmdbCollectionDetails = async (
+  collectionId: number
+): Promise<TmdbFranchiseCollection | null> => {
+  if (!Number.isFinite(collectionId) || collectionId <= 0) return null;
+  const cached = collectionCache.get(collectionId);
+  if (cached && Date.now() < cached.expiresAt) return cached.data;
+
+  try {
+    const res = await fetchWithTimeout(
+      `${TMDB_BASE_URL}/collection/${collectionId}?api_key=${TMDB_CLIENT_KEY}`,
+      6000
+    );
+    if (!res.ok) return null;
+    const data = await res.json();
+
+    const rawParts = Array.isArray(data.parts) ? [...data.parts] : [];
+    rawParts.sort((a: any, b: any) => {
+      const da = a.release_date || '9999-12-31';
+      const db = b.release_date || '9999-12-31';
+      return da.localeCompare(db);
+    });
+
+    const parts = rawParts.map((item: any, idx: number) => ({
+      movie: rawCreditToMovie({ ...item, media_type: 'movie' }, idx),
+      releaseDate: item.release_date || '',
+      order: idx + 1,
+    }));
+
+    const rated = parts.filter((p) => (p.movie.userRating || 0) > 0);
+    const avgRating =
+      rated.length > 0
+        ? Math.round((rated.reduce((s, p) => s + (p.movie.userRating || 0), 0) / rated.length) * 10) / 10
+        : 0;
+
+    const years = parts
+      .map((p) => (p.releaseDate ? parseInt(p.releaseDate.slice(0, 4), 10) : NaN))
+      .filter((y) => Number.isFinite(y));
+    const yearSpan =
+      years.length >= 2
+        ? `${Math.min(...years)} – ${Math.max(...years)}`
+        : years.length === 1
+          ? `${years[0]}`
+          : '';
+
+    const collection: TmdbFranchiseCollection = {
+      id: data.id,
+      name: data.name || 'Franchise Saga',
+      overview: data.overview || 'Explore every chapter in chronological order.',
+      posterPath: data.poster_path ? `https://image.tmdb.org/t/p/w500${data.poster_path}` : null,
+      backdropPath: data.backdrop_path ? `https://image.tmdb.org/t/p/w1280${data.backdrop_path}` : null,
+      parts,
+      avgRating,
+      yearSpan,
+    };
+
+    collectionCache.set(collectionId, { data: collection, expiresAt: Date.now() + DETAILS_CACHE_TTL_MS });
+    return collection;
+  } catch (err) {
+    console.warn('Error fetching TMDB collection details:', err);
+    return null;
+  }
+};
+
 

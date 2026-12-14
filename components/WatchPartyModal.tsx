@@ -23,17 +23,26 @@ import {
   Zap,
   Wrench,
   SlidersHorizontal,
+  BarChart3,
+  Plus,
+  Trophy,
+  Sparkles,
 } from 'lucide-react';
 import {
   Movie,
   User,
   WatchPartyMessage,
   WatchPartyParticipant,
+  WatchPartyPoll,
+  WatchPartyPollOption,
+  WatchPartyPollVote,
   WatchPartyReaction,
   WatchPartyRoom,
 } from '../types.ts';
 import {
+  closeWatchPartyPoll,
   copyTextToClipboard,
+  createWatchPartyPoll,
   createWatchPartyRoom,
   fetchWatchPartyRoom,
   getPartyParticipantIdentity,
@@ -44,10 +53,13 @@ import {
   sendWatchPartyReaction,
   subscribeWatchPartyMessages,
   subscribeWatchPartyParticipants,
+  subscribeWatchPartyPolls,
+  subscribeWatchPartyPollVotes,
   subscribeWatchPartyReactions,
   subscribeWatchPartyRoom,
   updateWatchPartyRoomState,
   upsertPartyParticipant,
+  voteWatchPartyPoll,
 } from '../services/watchPartyService.ts';
 import {
   getMovieImdbId,
@@ -80,13 +92,15 @@ interface WatchPartyModalProps {
   initialRoomCode?: string | null;
 }
 
-const REACTION_EMOJIS = ['🔥', '😂', '😮', '❤️', '👏', '🍿'];
+const REACTION_EMOJIS = ['🔥', '😂', '😮', '❤️', '👏', '🍿', '🤯', '💀'];
 
 const FALLBACK_POSTER =
   'https://images.unsplash.com/photo-1594909122845-11baa439b7bf?q=80&w=600&auto=format&fit=crop';
 
 interface FloatingReaction extends WatchPartyReaction {
   leftPercent: number;
+  driftPx: number;
+  durationMs: number;
 }
 
 // Map any legacy server ID aliases to real streamService IDs
@@ -147,6 +161,14 @@ export const WatchPartyModal: React.FC<WatchPartyModalProps> = ({
   const [copiedCode, setCopiedCode] = useState(false);
   const [showInvitePopover, setShowInvitePopover] = useState(false);
   const [showSidebar, setShowSidebar] = useState(true);
+  const [sidebarTab, setSidebarTab] = useState<'chat' | 'polls'>('chat');
+  const [polls, setPolls] = useState<WatchPartyPoll[]>([]);
+  const [activePollVotes, setActivePollVotes] = useState<WatchPartyPollVote[]>([]);
+  const [showCreatePoll, setShowCreatePoll] = useState(false);
+  const [pollQuestion, setPollQuestion] = useState('What should we watch next?');
+  const [pollDraftMovies, setPollDraftMovies] = useState<Movie[]>([]);
+  const [pollMovieSearch, setPollMovieSearch] = useState('');
+  const [isLaunchingPoll, setIsLaunchingPoll] = useState(false);
   const [showMovieSwitcher, setShowMovieSwitcher] = useState(false);
   const [switcherQuery, setSwitcherQuery] = useState('');
   const [iframeReloadNonce, setIframeReloadNonce] = useState(0);
@@ -257,14 +279,20 @@ export const WatchPartyModal: React.FC<WatchPartyModalProps> = ({
       setParticipants(list);
     });
     const unsubReactions = subscribeWatchPartyReactions(activeRoomCode, (reaction) => {
+      const durationMs = 2700 + Math.floor(Math.random() * 900);
       const floating: FloatingReaction = {
         ...reaction,
-        leftPercent: 12 + Math.floor(Math.random() * 74),
+        leftPercent: 10 + Math.floor(Math.random() * 78),
+        driftPx: Math.floor(Math.random() * 44) - 22,
+        durationMs,
       };
-      setFloatingReactions((prev) => [...prev.slice(-14), floating]);
+      setFloatingReactions((prev) => [...prev.slice(-18), floating]);
       setTimeout(() => {
         setFloatingReactions((prev) => prev.filter((r) => r.id !== reaction.id));
-      }, 2800);
+      }, durationMs + 150);
+    });
+    const unsubPolls = subscribeWatchPartyPolls(activeRoomCode, (list) => {
+      setPolls(list);
     });
 
     // Heartbeat presence every 45s using fresh roomRef
@@ -282,8 +310,34 @@ export const WatchPartyModal: React.FC<WatchPartyModalProps> = ({
       unsubMsgs();
       unsubUsers();
       unsubReactions();
+      unsubPolls();
     };
   }, [activeRoomCode, actor.id, actor.name, actor.avatar]);
+
+  const activePoll = useMemo(() => {
+    return polls.find((p) => p.status === 'open') || polls[0] || null;
+  }, [polls]);
+
+  useEffect(() => {
+    if (!activeRoomCode || !activePoll?.id) {
+      setActivePollVotes([]);
+      return;
+    }
+    return subscribeWatchPartyPollVotes(activeRoomCode, activePoll.id, (votes) => {
+      setActivePollVotes(votes);
+    });
+  }, [activeRoomCode, activePoll?.id]);
+
+  const pollSearchMatches = useMemo(() => {
+    const q = pollMovieSearch.trim().toLowerCase();
+    const selectedIds = new Set(pollDraftMovies.map((m) => m.id));
+    const filtered = catalogMovies.filter((m) => {
+      if (selectedIds.has(m.id)) return false;
+      if (!q) return m.id !== room?.movieId;
+      return m.title.toLowerCase().includes(q) || (m.genre || '').toLowerCase().includes(q);
+    });
+    return filtered.slice(0, 8);
+  }, [catalogMovies, pollMovieSearch, pollDraftMovies, room?.movieId]);
 
   // Auto-scroll chat to newest message
   useEffect(() => {
@@ -856,6 +910,91 @@ export const WatchPartyModal: React.FC<WatchPartyModalProps> = ({
     }
   };
 
+  const handleAutoPickPollMovies = () => {
+    const pool = catalogMovies.filter((m) => m.id !== room?.movieId);
+    const shuffled = [...pool].sort(() => Math.random() - 0.5).slice(0, 3);
+    setPollDraftMovies(shuffled);
+  };
+
+  const handleLaunchPoll = async () => {
+    if (!room || pollDraftMovies.length < 2) return;
+    setIsLaunchingPoll(true);
+    try {
+      const options: WatchPartyPollOption[] = pollDraftMovies.slice(0, 4).map((m, idx) => ({
+        id: `opt-${idx + 1}`,
+        movieId: m.id,
+        title: m.title,
+        poster: m.thumbnail || m.poster || m.backdrop || '',
+        year: m.year || 2024,
+        isTv: Boolean(m.isTv || isTvOrSeries(m)),
+        tmdbId: getMovieTmdbId(m) || undefined,
+      }));
+      await createWatchPartyPoll(room.roomCode, pollQuestion, options, actor);
+      await sendWatchPartyMessage(
+        room.roomCode,
+        `${actor.name} started a live poll: "${pollQuestion.trim() || 'What should we watch next?'}"`,
+        actor,
+        true
+      ).catch(() => {});
+      setShowCreatePoll(false);
+      setPollDraftMovies([]);
+      setPollMovieSearch('');
+      setPollQuestion('What should we watch next?');
+      showTempNotice('Live poll launched for everyone!');
+    } catch {
+      showTempNotice('Could not launch poll. Please try again.');
+    } finally {
+      setIsLaunchingPoll(false);
+    }
+  };
+
+  const handleVotePoll = async (pollId: string, optionId: string) => {
+    if (!room) return;
+    try {
+      await voteWatchPartyPoll(room.roomCode, pollId, optionId, actor);
+    } catch {
+      showTempNotice('Could not record vote.');
+    }
+  };
+
+  const handlePlayPollWinner = async (poll: WatchPartyPoll) => {
+    if (!room || !canControl) return;
+    const tally = new Map<string, number>();
+    for (const v of activePollVotes) {
+      tally.set(v.optionId, (tally.get(v.optionId) || 0) + 1);
+    }
+    const sorted = [...poll.options].sort(
+      (a, b) => (tally.get(b.id) || 0) - (tally.get(a.id) || 0)
+    );
+    const winner = sorted[0];
+    if (!winner) return;
+
+    try {
+      if (poll.status === 'open') {
+        await closeWatchPartyPoll(room.roomCode, poll.id, winner.id);
+      }
+      const matchedCatalog = catalogMovies.find((m) => m.id === winner.movieId);
+      const targetMovie: Movie = matchedCatalog || {
+        id: winner.movieId,
+        title: winner.title,
+        description: '',
+        thumbnail: winner.poster || FALLBACK_POSTER,
+        backdrop: winner.poster || FALLBACK_POSTER,
+        genre: winner.isTv ? 'TV Series' : 'Cinema',
+        year: winner.year || 2024,
+        rating: winner.isTv ? 'TV-14' : 'PG-13',
+        views: 0,
+        isTv: Boolean(winner.isTv),
+        tmdbId: winner.tmdbId,
+        watchmodeId: winner.tmdbId,
+      };
+      await handleSwitchMovie(targetMovie);
+      showTempNotice(`Playing poll winner: ${winner.title}`);
+    } catch {
+      showTempNotice('Unable to switch to poll winner.');
+    }
+  };
+
   const handleSwitchEpisode = async (nextSeason: number, nextEpisode: number) => {
     if (!room || !canControl) return;
     // Optimistic update for snappy feedback
@@ -1330,16 +1469,32 @@ export const WatchPartyModal: React.FC<WatchPartyModalProps> = ({
                 </div>
               )}
 
-              {/* Floating Live Emoji Reactions Overlay */}
+              {/* Floating Live Emoji Reactions Overlay (smooth upward float + sway) */}
+              <style>{`
+                @keyframes wpFloatUp {
+                  0% { opacity: 0; transform: translate3d(0, 12px, 0) scale(0.7); }
+                  15% { opacity: 1; transform: translate3d(0, -18px, 0) scale(1.12); }
+                  75% { opacity: 0.95; transform: translate3d(var(--wp-drift, 0px), -175px, 0) scale(1); }
+                  100% { opacity: 0; transform: translate3d(var(--wp-drift, 0px), -235px, 0) scale(0.88); }
+                }
+              `}</style>
               <div className="pointer-events-none absolute inset-x-0 bottom-14 top-10 overflow-hidden z-20">
                 {floatingReactions.map((r) => (
                   <div
                     key={r.id}
-                    className="absolute bottom-2 flex flex-col items-center animate-bounce"
-                    style={{ left: `${r.leftPercent}%` }}
+                    className="absolute bottom-2 flex flex-col items-center will-change-transform"
+                    style={
+                      {
+                        left: `${r.leftPercent}%`,
+                        '--wp-drift': `${r.driftPx}px`,
+                        animation: `wpFloatUp ${r.durationMs}ms cubic-bezier(0.16, 1, 0.3, 1) forwards`,
+                      } as React.CSSProperties
+                    }
                   >
-                    <span className="text-3xl drop-shadow-[0_4px_12px_rgba(0,0,0,0.8)]">{r.emoji}</span>
-                    <span className="text-[10px] font-semibold text-white bg-black/70 px-1.5 py-0.5 rounded mt-0.5">
+                    <span className="text-3xl sm:text-4xl drop-shadow-[0_6px_16px_rgba(0,0,0,0.85)]">
+                      {r.emoji}
+                    </span>
+                    <span className="text-[10px] font-semibold text-white bg-black/75 border border-white/10 px-1.5 py-0.5 rounded mt-0.5 whitespace-nowrap">
                       {r.senderName.split(' ')[0]}
                     </span>
                   </div>
@@ -1614,65 +1769,363 @@ export const WatchPartyModal: React.FC<WatchPartyModalProps> = ({
                 </div>
               </div>
 
-              {/* Chat Feed */}
-              <div className="flex-1 overflow-y-auto p-4 space-y-3">
-                {messages.map((msg) => {
-                  if (msg.isSystem) {
-                    return (
-                      <div
-                        key={msg.id}
-                        className="text-center text-[11px] text-white/50 py-1 px-2 bg-white/[0.03] rounded-lg"
-                      >
-                        {msg.text}
-                      </div>
-                    );
-                  }
-                  const isMine = msg.senderId === actor.id;
-                  return (
-                    <div
-                      key={msg.id}
-                      className={`flex flex-col ${isMine ? 'items-end' : 'items-start'}`}
+              {/* Chat / Polls Segmented Switch */}
+              <div className="px-3 py-2 border-b border-white/10 bg-[#0b0c12] flex items-center gap-1.5 shrink-0">
+                <button
+                  type="button"
+                  onClick={() => setSidebarTab('chat')}
+                  className={`flex-1 h-8 rounded-lg text-xs font-semibold flex items-center justify-center gap-1.5 transition ${
+                    sidebarTab === 'chat'
+                      ? 'bg-white text-black'
+                      : 'bg-white/[0.05] text-white/70 hover:text-white hover:bg-white/10'
+                  }`}
+                >
+                  <MessageSquare className="w-3.5 h-3.5" />
+                  <span>Party Chat</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setSidebarTab('polls')}
+                  className={`flex-1 h-8 rounded-lg text-xs font-semibold flex items-center justify-center gap-1.5 transition relative ${
+                    sidebarTab === 'polls'
+                      ? 'bg-white text-black'
+                      : 'bg-white/[0.05] text-white/70 hover:text-white hover:bg-white/10'
+                  }`}
+                >
+                  <BarChart3 className="w-3.5 h-3.5" />
+                  <span>Vote Next</span>
+                  {activePoll?.status === 'open' && (
+                    <span
+                      className={`text-[10px] font-bold px-1.5 py-0.2 rounded ${
+                        sidebarTab === 'polls' ? 'bg-red-600 text-white' : 'bg-red-600/90 text-white'
+                      }`}
                     >
-                      <span className="text-[10px] text-white/45 mb-0.5 px-1">
-                        {msg.senderName}
-                      </span>
-                      <div
-                        className={`max-w-[85%] px-3 py-2 rounded-2xl text-xs leading-relaxed break-words ${
-                          isMine
-                            ? 'bg-red-600 text-white rounded-br-sm'
-                            : 'bg-white/[0.08] text-white/90 rounded-bl-sm'
-                        }`}
-                      >
-                        {msg.text}
-                      </div>
-                    </div>
-                  );
-                })}
-                <div ref={chatEndRef} />
+                      Live
+                    </span>
+                  )}
+                </button>
               </div>
 
-              {/* Chat Composer */}
-              <form
-                onSubmit={handleSendChat}
-                className="p-3 border-t border-white/10 bg-[#0b0c12] flex items-center gap-2 shrink-0"
-              >
-                <input
-                  type="text"
-                  value={chatInput}
-                  onChange={(e) => setChatInput(e.target.value)}
-                  placeholder="Say something to the room..."
-                  maxLength={500}
-                  className="flex-1 h-10 px-3.5 rounded-xl bg-white/[0.07] border border-white/10 text-xs text-white placeholder:text-white/40 focus:outline-none focus:border-white/30"
-                />
-                <button
-                  type="submit"
-                  disabled={!chatInput.trim()}
-                  className="w-10 h-10 rounded-xl bg-white hover:bg-zinc-200 text-black flex items-center justify-center disabled:opacity-40 transition shrink-0"
-                  aria-label="Send message"
-                >
-                  <Send className="w-4 h-4" />
-                </button>
-              </form>
+              {sidebarTab === 'chat' ? (
+                <>
+                  {/* Compact Active Poll Banner inside Chat */}
+                  {activePoll && activePoll.status === 'open' && (
+                    <button
+                      type="button"
+                      onClick={() => setSidebarTab('polls')}
+                      className="mx-3 mt-2.5 px-3 py-2 rounded-xl bg-red-600/15 hover:bg-red-600/25 border border-red-500/35 text-left flex items-center justify-between gap-2 transition shrink-0"
+                    >
+                      <div className="min-w-0">
+                        <p className="text-[10px] font-bold text-red-300 uppercase tracking-wider">
+                          Live Poll · {activePollVotes.length} {activePollVotes.length === 1 ? 'vote' : 'votes'}
+                        </p>
+                        <p className="text-xs font-semibold text-white truncate">{activePoll.question}</p>
+                      </div>
+                      <span className="text-[11px] font-bold text-white bg-red-600 px-2.5 py-1 rounded-lg shrink-0">
+                        Vote
+                      </span>
+                    </button>
+                  )}
+
+                  {/* Chat Feed */}
+                  <div className="flex-1 overflow-y-auto p-4 space-y-3">
+                    {messages.map((msg) => {
+                      if (msg.isSystem) {
+                        return (
+                          <div
+                            key={msg.id}
+                            className="text-center text-[11px] text-white/50 py-1 px-2 bg-white/[0.03] rounded-lg"
+                          >
+                            {msg.text}
+                          </div>
+                        );
+                      }
+                      const isMine = msg.senderId === actor.id;
+                      return (
+                        <div
+                          key={msg.id}
+                          className={`flex flex-col ${isMine ? 'items-end' : 'items-start'}`}
+                        >
+                          <span className="text-[10px] text-white/45 mb-0.5 px-1">
+                            {msg.senderName}
+                          </span>
+                          <div
+                            className={`max-w-[85%] px-3 py-2 rounded-2xl text-xs leading-relaxed break-words ${
+                              isMine
+                                ? 'bg-red-600 text-white rounded-br-sm'
+                                : 'bg-white/[0.08] text-white/90 rounded-bl-sm'
+                            }`}
+                          >
+                            {msg.text}
+                          </div>
+                        </div>
+                      );
+                    })}
+                    <div ref={chatEndRef} />
+                  </div>
+
+                  {/* Chat Composer */}
+                  <form
+                    onSubmit={handleSendChat}
+                    className="p-3 border-t border-white/10 bg-[#0b0c12] flex items-center gap-2 shrink-0"
+                  >
+                    <input
+                      type="text"
+                      value={chatInput}
+                      onChange={(e) => setChatInput(e.target.value)}
+                      placeholder="Say something to the room..."
+                      maxLength={500}
+                      className="flex-1 h-10 px-3.5 rounded-xl bg-white/[0.07] border border-white/10 text-xs text-white placeholder:text-white/40 focus:outline-none focus:border-white/30"
+                    />
+                    <button
+                      type="submit"
+                      disabled={!chatInput.trim()}
+                      className="w-10 h-10 rounded-xl bg-white hover:bg-zinc-200 text-black flex items-center justify-center disabled:opacity-40 transition shrink-0"
+                      aria-label="Send message"
+                    >
+                      <Send className="w-4 h-4" />
+                    </button>
+                  </form>
+                </>
+              ) : (
+                /* Polls Panel ("Vote Next Movie") */
+                <div className="flex-1 overflow-y-auto p-3.5 space-y-4">
+                  {/* Launch New Poll CTA / Form */}
+                  {canControl && (
+                    <div className="space-y-2.5">
+                      {!showCreatePoll ? (
+                        <button
+                          type="button"
+                          onClick={() => setShowCreatePoll(true)}
+                          className="w-full h-9 rounded-xl bg-red-600 hover:bg-red-500 text-white text-xs font-bold flex items-center justify-center gap-1.5 transition"
+                        >
+                          <Plus className="w-3.5 h-3.5" />
+                          <span>New Next-Movie Poll</span>
+                        </button>
+                      ) : (
+                        <div className="p-3 rounded-xl bg-white/[0.04] border border-white/15 space-y-3">
+                          <div className="flex items-center justify-between">
+                            <span className="text-xs font-bold text-white">Create Movie Poll</span>
+                            <button
+                              type="button"
+                              onClick={() => setShowCreatePoll(false)}
+                              className="text-white/50 hover:text-white"
+                            >
+                              <X className="w-4 h-4" />
+                            </button>
+                          </div>
+
+                          <input
+                            type="text"
+                            value={pollQuestion}
+                            onChange={(e) => setPollQuestion(e.target.value)}
+                            maxLength={140}
+                            placeholder="Poll question..."
+                            className="w-full h-9 px-3 rounded-lg bg-black/60 border border-white/15 text-xs text-white focus:outline-none focus:border-white/40"
+                          />
+
+                          {/* Selected Options (2-4) */}
+                          <div className="space-y-1.5">
+                            <div className="flex items-center justify-between text-[11px] text-white/60">
+                              <span>Options ({pollDraftMovies.length}/4)</span>
+                              <button
+                                type="button"
+                                onClick={handleAutoPickPollMovies}
+                                className="text-red-400 hover:text-red-300 font-semibold flex items-center gap-1"
+                              >
+                                <Sparkles className="w-3 h-3" />
+                                <span>Auto-Pick 3</span>
+                              </button>
+                            </div>
+                            {pollDraftMovies.map((m) => (
+                              <div
+                                key={m.id}
+                                className="flex items-center justify-between gap-2 px-2 py-1.5 rounded-lg bg-white/[0.06] border border-white/10 text-xs"
+                              >
+                                <div className="flex items-center gap-2 min-w-0">
+                                  <img
+                                    src={m.thumbnail || m.poster || FALLBACK_POSTER}
+                                    alt={m.title}
+                                    className="w-6 h-8 rounded object-cover shrink-0"
+                                    referrerPolicy="no-referrer"
+                                  />
+                                  <span className="truncate text-white font-medium">{m.title}</span>
+                                </div>
+                                <button
+                                  type="button"
+                                  onClick={() =>
+                                    setPollDraftMovies((prev) => prev.filter((x) => x.id !== m.id))
+                                  }
+                                  className="text-white/50 hover:text-red-400 shrink-0"
+                                >
+                                  <X className="w-3.5 h-3.5" />
+                                </button>
+                              </div>
+                            ))}
+                          </div>
+
+                          {/* Search catalog to add options */}
+                          {pollDraftMovies.length < 4 && (
+                            <div className="space-y-1.5">
+                              <input
+                                type="text"
+                                value={pollMovieSearch}
+                                onChange={(e) => setPollMovieSearch(e.target.value)}
+                                placeholder="Search title to add..."
+                                className="w-full h-8 px-2.5 rounded-lg bg-black/50 border border-white/10 text-xs text-white placeholder:text-white/40 focus:outline-none focus:border-white/30"
+                              />
+                              <div className="max-h-32 overflow-y-auto space-y-1 pr-0.5">
+                                {pollSearchMatches.map((m) => (
+                                  <button
+                                    key={m.id}
+                                    type="button"
+                                    onClick={() => setPollDraftMovies((prev) => [...prev, m].slice(0, 4))}
+                                    className="w-full flex items-center justify-between gap-2 px-2 py-1 rounded-lg hover:bg-white/10 text-left text-[11px] text-white/85 transition"
+                                  >
+                                    <span className="truncate">{m.title}</span>
+                                    <span className="text-[10px] text-white/45 shrink-0">+ Add</span>
+                                  </button>
+                                ))}
+                              </div>
+                            </div>
+                          )}
+
+                          <button
+                            type="button"
+                            disabled={isLaunchingPoll || pollDraftMovies.length < 2}
+                            onClick={handleLaunchPoll}
+                            className="w-full h-9 rounded-lg bg-white hover:bg-zinc-200 text-black text-xs font-bold disabled:opacity-40 transition"
+                          >
+                            {isLaunchingPoll ? 'Launching...' : 'Start Live Poll'}
+                          </button>
+                        </div>
+                      )}
+                    </div>
+                  )}
+
+                  {/* Active / Latest Poll Card */}
+                  {activePoll ? (
+                    (() => {
+                      const totalVotes = activePollVotes.length;
+                      const myVote = activePollVotes.find((v) => v.voterId === actor.id)?.optionId;
+                      const counts = new Map<string, number>();
+                      for (const v of activePollVotes) {
+                        counts.set(v.optionId, (counts.get(v.optionId) || 0) + 1);
+                      }
+                      const leadingCount = Math.max(0, ...activePoll.options.map((o) => counts.get(o.id) || 0));
+
+                      return (
+                        <div className="p-3.5 rounded-xl bg-white/[0.04] border border-white/15 space-y-3">
+                          <div className="space-y-0.5">
+                            <div className="flex items-center justify-between gap-2 text-[11px] text-white/55">
+                              <span>{activePoll.creatorName}</span>
+                              <span className="tabular-nums">
+                                {activePoll.status === 'open' ? 'Open' : 'Closed'} · {totalVotes}{' '}
+                                {totalVotes === 1 ? 'vote' : 'votes'}
+                              </span>
+                            </div>
+                            <h4 className="text-sm font-bold text-white leading-snug">
+                              {activePoll.question}
+                            </h4>
+                          </div>
+
+                          <div className="space-y-2">
+                            {activePoll.options.map((opt) => {
+                              const count = counts.get(opt.id) || 0;
+                              const pct = totalVotes > 0 ? Math.round((count / totalVotes) * 100) : 0;
+                              const isMine = myVote === opt.id;
+                              const isLeader = totalVotes > 0 && count === leadingCount;
+                              const isWinner = activePoll.winnerOptionId === opt.id;
+
+                              return (
+                                <button
+                                  key={opt.id}
+                                  type="button"
+                                  disabled={activePoll.status !== 'open'}
+                                  onClick={() => handleVotePoll(activePoll.id, opt.id)}
+                                  className={`relative w-full overflow-hidden rounded-xl border p-2 text-left transition ${
+                                    isMine
+                                      ? 'border-red-500 bg-red-600/15'
+                                      : isWinner
+                                        ? 'border-emerald-400/60 bg-emerald-500/10'
+                                        : 'border-white/10 bg-black/40 hover:border-white/30'
+                                  }`}
+                                >
+                                  <div
+                                    className={`absolute inset-y-0 left-0 transition-all duration-300 ${
+                                      isMine ? 'bg-red-500/20' : 'bg-white/[0.07]'
+                                    }`}
+                                    style={{ width: `${pct}%` }}
+                                  />
+                                  <div className="relative z-10 flex items-center gap-2.5">
+                                    <img
+                                      src={opt.poster || FALLBACK_POSTER}
+                                      alt={opt.title}
+                                      className="w-8 h-11 rounded-md object-cover shrink-0 border border-white/10"
+                                      referrerPolicy="no-referrer"
+                                      onError={(e) => {
+                                        e.currentTarget.src = FALLBACK_POSTER;
+                                      }}
+                                    />
+                                    <div className="flex-1 min-w-0">
+                                      <p className="text-xs font-semibold text-white truncate flex items-center gap-1">
+                                        <span className="truncate">{opt.title}</span>
+                                        {isWinner && <Trophy className="w-3 h-3 text-amber-400 shrink-0" />}
+                                      </p>
+                                      <p className="text-[10px] text-white/55 tabular-nums">
+                                        {opt.year || 2024} · {count} {count === 1 ? 'vote' : 'votes'}
+                                        {isLeader && totalVotes > 0 ? ' · Leading' : ''}
+                                      </p>
+                                    </div>
+                                    <div className="text-right shrink-0">
+                                      <span className="text-xs font-bold text-white tabular-nums">
+                                        {pct}%
+                                      </span>
+                                      {isMine && (
+                                        <Check className="w-3.5 h-3.5 text-red-400 ml-auto mt-0.5" />
+                                      )}
+                                    </div>
+                                  </div>
+                                </button>
+                              );
+                            })}
+                          </div>
+
+                          {canControl && (
+                            <div className="flex items-center gap-2 pt-1">
+                              <button
+                                type="button"
+                                onClick={() => handlePlayPollWinner(activePoll)}
+                                className="flex-1 h-9 rounded-lg bg-white hover:bg-zinc-200 text-black text-xs font-bold flex items-center justify-center gap-1.5 transition"
+                              >
+                                <Play className="w-3.5 h-3.5 fill-black" />
+                                <span>Play Winner Now</span>
+                              </button>
+                              {activePoll.status === 'open' && (
+                                <button
+                                  type="button"
+                                  onClick={() => closeWatchPartyPoll(room.roomCode, activePoll.id)}
+                                  className="h-9 px-3 rounded-lg bg-white/10 hover:bg-white/20 text-xs font-semibold text-white/80 transition"
+                                >
+                                  Close
+                                </button>
+                              )}
+                            </div>
+                          )}
+                        </div>
+                      );
+                    })()
+                  ) : (
+                    <div className="py-10 text-center space-y-2 text-white/50">
+                      <BarChart3 className="w-7 h-7 mx-auto text-white/30" />
+                      <p className="text-xs font-semibold text-white/75">No active poll yet</p>
+                      <p className="text-[11px] leading-relaxed">
+                        Launch a quick poll so everyone in the room can vote on what to watch next.
+                      </p>
+                    </div>
+                  )}
+                </div>
+              )}
             </aside>
           )}
         </div>

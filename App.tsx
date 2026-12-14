@@ -39,6 +39,7 @@ import { OfflineIndicator } from './components/OfflineIndicator.tsx';
 import { PlatformTransitionOverlay, TransitionEntity } from './components/PlatformTransitionOverlay.tsx';
 import { WatchPartyModal } from './components/WatchPartyModal.tsx';
 import { PlaylistsModal } from './components/PlaylistsModal.tsx';
+import { PersonFranchiseModal, PersonFranchiseTarget } from './components/PersonFranchiseModal.tsx';
 import { testFirestoreConnection } from './services/firestoreGuard.ts';
 import { hydrateEpisodeProgressFromCloud } from './services/episodeTrackerService.ts';
 import { hydrateUserPlaylistsFromCloud } from './services/playlistService.ts';
@@ -103,6 +104,7 @@ const App: React.FC = () => {
   const [showPlaylistsModal, setShowPlaylistsModal] = useState(false);
   const [playlistMovieToAdd, setPlaylistMovieToAdd] = useState<Movie | null>(null);
   const [initialPlaylistId, setInitialPlaylistId] = useState<string | null>(null);
+  const [personFranchiseTarget, setPersonFranchiseTarget] = useState<PersonFranchiseTarget | null>(null);
 
   const handleJumpToSection = (sectionId: string) => {
     setTimeout(() => {
@@ -858,6 +860,7 @@ const App: React.FC = () => {
           }}
           onOpenWatchParty={() => handleStartWatchParty(null)}
           onOpenPlaylists={() => handleOpenPlaylists(null)}
+          onOpenFranchises={() => setPersonFranchiseTarget({ type: 'franchises-hub' })}
           onSelectPlatform={(pid) => {
             handleSelectPlatform(pid);
           }}
@@ -1102,6 +1105,12 @@ const App: React.FC = () => {
             onEdit={handleEdit}
             onAddToPlaylist={(m) => handleOpenPlaylists(m)}
             onStartWatchParty={(m, s, ep) => handleStartWatchParty(m, s || 1, ep || 1)}
+            onOpenPerson={(personId, name, roleHint) =>
+              setPersonFranchiseTarget({ type: 'person', id: personId, name, roleHint })
+            }
+            onOpenFranchise={(collectionId, name) =>
+              setPersonFranchiseTarget({ type: 'franchise', id: collectionId, name })
+            }
           />
         )
       )}
@@ -1269,6 +1278,24 @@ const App: React.FC = () => {
         onStartWatchParty={(m) => {
           setShowPlaylistsModal(false);
           handleStartWatchParty(m, 1, 1);
+        }}
+      />
+
+      {/* Actor, Director & Franchise Saga Explorer */}
+      <PersonFranchiseModal
+        target={personFranchiseTarget}
+        onClose={() => {
+          setPersonFranchiseTarget(null);
+          if (bingrActiveTab === 'franchises') setBingrActiveTab('home');
+        }}
+        onChangeTarget={setPersonFranchiseTarget}
+        onSelectMovie={(m) => {
+          setPersonFranchiseTarget(null);
+          handleSelectMovie(m);
+        }}
+        onPlayMovie={(m) => {
+          setPersonFranchiseTarget(null);
+          handlePlay(m);
         }}
       />
 

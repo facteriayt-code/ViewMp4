@@ -16,6 +16,9 @@ import {
   User,
   WatchPartyMessage,
   WatchPartyParticipant,
+  WatchPartyPoll,
+  WatchPartyPollOption,
+  WatchPartyPollVote,
   WatchPartyReaction,
   WatchPartyRoom,
 } from '../types.ts';
@@ -426,6 +429,144 @@ export const subscribeWatchPartyParticipants = (
       });
       list.sort((a, b) => (b.isHost ? 1 : 0) - (a.isHost ? 1 : 0) || b.lastSeenAt - a.lastSeenAt);
       onParticipants(list);
+    },
+    (err) => {
+      try {
+        handleFirestoreError(err, OperationType.LIST, path);
+      } catch {
+        // non-fatal
+      }
+    }
+  );
+};
+
+// ============================================================
+// WATCH PARTY HOST POLLS ("VOTE NEXT MOVIE")
+// ============================================================
+
+export const createWatchPartyPoll = async (
+  roomCode: string,
+  question: string,
+  options: WatchPartyPollOption[],
+  actor: { id: string; name: string }
+): Promise<WatchPartyPoll> => {
+  const cleanQuestion = (question || 'What should we watch next?').trim().slice(0, 160) || 'What should we watch next?';
+  const cleanOptions = options.slice(0, 4).map((opt, idx) => ({
+    id: (opt.id || `opt-${idx + 1}`).replace(/[^a-zA-Z0-9_\-]/g, '').slice(0, 48) || `opt-${idx + 1}`,
+    movieId: String(opt.movieId || opt.id).slice(0, 128),
+    title: String(opt.title || 'Untitled').trim().slice(0, 120),
+    poster: String(opt.poster || '').slice(0, 1000),
+    year: typeof opt.year === 'number' && Number.isFinite(opt.year) ? opt.year : 2024,
+    isTv: Boolean(opt.isTv),
+    ...(typeof opt.tmdbId === 'number' && opt.tmdbId > 0 ? { tmdbId: opt.tmdbId } : {}),
+  }));
+  if (cleanOptions.length < 2) {
+    throw new Error('A poll needs at least 2 movie options.');
+  }
+
+  const now = Date.now();
+  const pollId = `poll-${now}-${Math.random().toString(36).slice(2, 6)}`;
+  const pollPayload = {
+    question: cleanQuestion,
+    creatorId: actor.id.slice(0, 128) || 'host',
+    creatorName: actor.name.trim().slice(0, 80) || 'Host',
+    status: 'open' as const,
+    options: cleanOptions,
+    createdAt: now,
+    updatedAt: now,
+  };
+
+  const path = `watch_parties/${roomCode}/polls/${pollId}`;
+  try {
+    await setDoc(doc(db, 'watch_parties', roomCode, 'polls', pollId), pollPayload);
+  } catch (err) {
+    handleFirestoreError(err, OperationType.CREATE, path);
+  }
+
+  return { id: pollId, ...pollPayload };
+};
+
+export const voteWatchPartyPoll = async (
+  roomCode: string,
+  pollId: string,
+  optionId: string,
+  actor: { id: string; name: string }
+): Promise<void> => {
+  const safeVoterId = actor.id.replace(/[^a-zA-Z0-9_\-]/g, '_').slice(0, 120) || 'viewer';
+  const path = `watch_parties/${roomCode}/polls/${pollId}/votes/${safeVoterId}`;
+  try {
+    await setDoc(doc(db, 'watch_parties', roomCode, 'polls', pollId, 'votes', safeVoterId), {
+      voterId: actor.id.slice(0, 128) || 'viewer',
+      voterName: actor.name.trim().slice(0, 80) || 'Viewer',
+      optionId: optionId.slice(0, 64),
+      updatedAt: Date.now(),
+    });
+  } catch (err) {
+    handleFirestoreError(err, OperationType.WRITE, path);
+  }
+};
+
+export const closeWatchPartyPoll = async (
+  roomCode: string,
+  pollId: string,
+  winnerOptionId?: string
+): Promise<void> => {
+  const path = `watch_parties/${roomCode}/polls/${pollId}`;
+  try {
+    await updateDoc(doc(db, 'watch_parties', roomCode, 'polls', pollId), {
+      status: 'closed',
+      ...(winnerOptionId ? { winnerOptionId: winnerOptionId.slice(0, 64) } : {}),
+      updatedAt: Date.now(),
+    });
+  } catch (err) {
+    handleFirestoreError(err, OperationType.UPDATE, path);
+  }
+};
+
+export const subscribeWatchPartyPolls = (
+  roomCode: string,
+  onPolls: (polls: WatchPartyPoll[]) => void
+): (() => void) => {
+  const path = `watch_parties/${roomCode}/polls`;
+  const q = query(
+    collection(db, 'watch_parties', roomCode, 'polls'),
+    orderBy('createdAt', 'desc'),
+    limit(8)
+  );
+  return onSnapshot(
+    q,
+    (snap) => {
+      const list: WatchPartyPoll[] = [];
+      snap.forEach((d) => {
+        list.push({ id: d.id, ...(d.data() as Omit<WatchPartyPoll, 'id'>) });
+      });
+      onPolls(list);
+    },
+    (err) => {
+      try {
+        handleFirestoreError(err, OperationType.LIST, path);
+      } catch {
+        // non-fatal
+      }
+    }
+  );
+};
+
+export const subscribeWatchPartyPollVotes = (
+  roomCode: string,
+  pollId: string,
+  onVotes: (votes: WatchPartyPollVote[]) => void
+): (() => void) => {
+  const path = `watch_parties/${roomCode}/polls/${pollId}/votes`;
+  const q = query(collection(db, 'watch_parties', roomCode, 'polls', pollId, 'votes'), limit(100));
+  return onSnapshot(
+    q,
+    (snap) => {
+      const list: WatchPartyPollVote[] = [];
+      snap.forEach((d) => {
+        list.push({ id: d.id, ...(d.data() as Omit<WatchPartyPollVote, 'id'>) });
+      });
+      onVotes(list);
     },
     (err) => {
       try {

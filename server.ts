@@ -3,6 +3,7 @@ console.log("SERVER.TS LOADED - " + new Date().toISOString());
 import express from "express";
 import compression from "compression";
 import http from "http";
+import https from "https";
 import fs, { readFileSync } from "fs";
 import { WebSocketServer, WebSocket } from "ws";
 import { createServer as createViteServer } from "vite";
@@ -3108,12 +3109,35 @@ Recommend exactly ONE great movie they would love. Provide response in format:
     }
   };
 
-  // 6. Live Chrome-Compatible MKV Stream Remuxer (copies H.264 video, transcodes AC3/DDP/DTS -> Stereo AAC fMP4)
-  const handleDirectoryStream = async (req: express.Request, res: express.Response) => {
-    if (!HAS_FFMPEG) {
-      return res.status(501).json({ success: false, error: "Live MKV audio transcoding is unavailable on this host." });
-    }
+  const buildSafeDownloadFilename = (
+    rawCustomName: unknown,
+    normalizedPath: string,
+    outputExt: string,
+    qualityTag?: string | null
+  ): string => {
+    const safeExt = /^[a-z0-9]{2,5}$/i.test(outputExt) ? outputExt.toLowerCase() : "mp4";
+    const fromPath = (() => {
+      try {
+        return decodeURIComponent(normalizedPath.split("/").pop() || "video");
+      } catch {
+        return normalizedPath.split("/").pop() || "video";
+      }
+    })();
+    const rawCandidate = typeof rawCustomName === "string" && rawCustomName.trim().length > 0
+      ? rawCustomName.trim()
+      : fromPath;
+    const withoutExt = rawCandidate.replace(/\.[a-z0-9]{2,5}$/i, "");
+    const cleaned = withoutExt
+      .replace(/[^a-zA-Z0-9 ._\-()]/g, " ")
+      .replace(/\s+/g, " ")
+      .trim()
+      .slice(0, 110) || "video";
+    const suffix = qualityTag && /^(1080p|720p|480p|360p)$/.test(qualityTag) ? ` - ${qualityTag}` : "";
+    return `${cleaned}${suffix}.${safeExt}`;
+  };
 
+  // 6. Live Chrome-Compatible MKV Stream Remuxer & Direct Download Proxy (Plus Direct HD)
+  const handleDirectoryStream = async (req: express.Request, res: express.Response) => {
     const rawPath = typeof req.query.path === "string" ? req.query.path : "";
     const normalized = sanitizeDirectoryPath(rawPath);
     if (!normalized) {
@@ -3131,12 +3155,6 @@ Recommend exactly ONE great movie they would love. Provide response in format:
       return res.status(400).send("Disallowed stream origin.");
     }
 
-    if (activeMkvRemuxCount >= MAX_CONCURRENT_REMUX) {
-      return res.status(503).send("Server transcode capacity reached. Please retry or use Direct MKV / VLC.");
-    }
-
-    const startRaw = typeof req.query.start === "string" ? parseFloat(req.query.start) : 0;
-    const startSec = Number.isFinite(startRaw) && startRaw > 0 && startRaw < 36000 ? Math.floor(startRaw) : 0;
     const rawQuality = typeof req.query.quality === "string" ? req.query.quality.trim().toLowerCase() : "";
     const QUALITY_PRESETS: Record<string, { height: number; crf: string; maxrate: string; bufsize: string; audioBitrate: string }> = {
       "1080p": { height: 1080, crf: "23", maxrate: "4200k", bufsize: "8400k", audioBitrate: "192k" },
@@ -3147,6 +3165,73 @@ Recommend exactly ONE great movie they would love. Provide response in format:
     const qualityPreset = Object.prototype.hasOwnProperty.call(QUALITY_PRESETS, rawQuality)
       ? QUALITY_PRESETS[rawQuality]
       : null;
+    const wantDownload = req.query.download === "1" || req.query.download === "true";
+
+    // Zero-overhead pass-through download when Original quality is requested
+    if (wantDownload && !qualityPreset) {
+      const safeFileName = buildSafeDownloadFilename(req.query.filename, normalized, ext);
+      const upstreamHeaders: Record<string, string> = {
+        "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0.0.0 Safari/537.36",
+        "Referer": `${FS_PLUS_ORIGIN}/`,
+      };
+      const rangeHeader = req.headers.range;
+      if (typeof rangeHeader === "string" && /^bytes=\d*-\d*(,\s*\d*-\d*)*$/.test(rangeHeader.trim())) {
+        upstreamHeaders["Range"] = rangeHeader.trim();
+      }
+      const upstreamReq = https.get(
+        {
+          hostname: targetUrl.hostname,
+          port: 443,
+          path: targetUrl.pathname,
+          headers: upstreamHeaders,
+        },
+        (upstreamRes) => {
+          const status = upstreamRes.statusCode || 502;
+          if (status >= 400) {
+            upstreamRes.resume();
+            if (!res.headersSent) res.status(status).send("Upstream Plus HD file unavailable.");
+            return;
+          }
+          res.status(status);
+          res.setHeader("Content-Type", upstreamRes.headers["content-type"] || "application/octet-stream");
+          res.setHeader("X-Content-Type-Options", "nosniff");
+          res.setHeader("Cache-Control", "no-store");
+          res.setHeader("Content-Disposition", `attachment; filename="${safeFileName}"`);
+          if (upstreamRes.headers["accept-ranges"]) {
+            res.setHeader("Accept-Ranges", upstreamRes.headers["accept-ranges"]);
+          }
+          if (upstreamRes.headers["content-length"]) {
+            res.setHeader("Content-Length", upstreamRes.headers["content-length"]);
+          }
+          if (upstreamRes.headers["content-range"]) {
+            res.setHeader("Content-Range", upstreamRes.headers["content-range"]);
+          }
+          upstreamRes.pipe(res);
+          req.on("close", () => {
+            try { upstreamRes.destroy(); } catch {}
+          });
+        }
+      );
+      upstreamReq.setTimeout(20000, () => {
+        upstreamReq.destroy();
+        if (!res.headersSent) res.status(504).send("Plus HD download timed out.");
+      });
+      upstreamReq.on("error", () => {
+        if (!res.headersSent) res.status(502).send("Could not connect to Plus HD server.");
+      });
+      return;
+    }
+
+    if (!HAS_FFMPEG) {
+      return res.status(501).json({ success: false, error: "Live MKV audio transcoding is unavailable on this host." });
+    }
+
+    if (activeMkvRemuxCount >= MAX_CONCURRENT_REMUX) {
+      return res.status(503).send("Server transcode capacity reached. Please retry or use Original Download / VLC.");
+    }
+
+    const startRaw = typeof req.query.start === "string" ? parseFloat(req.query.start) : 0;
+    const startSec = Number.isFinite(startRaw) && startRaw > 0 && startRaw < 36000 ? Math.floor(startRaw) : 0;
     const forceVideoTranscode =
       Boolean(qualityPreset) ||
       req.query.transcodeVideo === "true" ||
@@ -3159,7 +3244,7 @@ Recommend exactly ONE great movie they would love. Provide response in format:
       "-reconnect_streamed", "1",
       "-reconnect_delay_max", "5",
     ];
-    if (startSec > 0) {
+    if (startSec > 0 && !wantDownload) {
       args.push("-ss", String(startSec));
     }
     args.push(
@@ -3202,6 +3287,10 @@ Recommend exactly ONE great movie they would love. Provide response in format:
     res.setHeader("Content-Type", "video/mp4");
     res.setHeader("X-Content-Type-Options", "nosniff");
     res.setHeader("Cache-Control", "no-store");
+    if (wantDownload) {
+      const safeFileName = buildSafeDownloadFilename(req.query.filename, normalized, "mp4", qualityPreset ? rawQuality : null);
+      res.setHeader("Content-Disposition", `attachment; filename="${safeFileName}"`);
+    }
 
     ff.stdout.pipe(res);
 
@@ -4044,15 +4133,15 @@ Recommend exactly ONE great movie they would love. Provide response in format:
 
     const wantTranscode =
       Boolean(qualityPreset) || req.query.transcode === "1" || req.query.transcode === "true";
-    const wantDownload = req.query.download === "1";
+    const wantDownload = req.query.download === "1" || req.query.download === "true";
 
-    // Mode A: FFmpeg Live Remux / Adaptive Quality Scaling (1080p/720p/480p/360p + Dolby/DTS/HEVC fix + audio track switching)
-    if (wantTranscode && !wantDownload) {
+    // Mode A: FFmpeg Live Remux / Adaptive Quality Scaling (also supports quality-scaled downloads)
+    if ((wantTranscode && !wantDownload) || (wantDownload && Boolean(qualityPreset))) {
       if (!HAS_FFMPEG) {
         return res.status(501).send("Live transcode is unavailable on this host.");
       }
       if (activeMkvRemuxCount >= MAX_CONCURRENT_REMUX) {
-        return res.status(503).send("Server transcode capacity reached. Try Direct mode or switch server.");
+        return res.status(503).send("Server transcode capacity reached. Try Original Download or switch server.");
       }
 
       const startRaw = typeof req.query.start === "string" ? parseFloat(req.query.start) : 0;
@@ -4071,7 +4160,7 @@ Recommend exactly ONE great movie they would love. Provide response in format:
         "-reconnect_streamed", "1",
         "-reconnect_delay_max", "5",
       ];
-      if (startSec > 0) {
+      if (startSec > 0 && !wantDownload) {
         args.push("-ss", String(startSec));
       }
       args.push(
@@ -4114,6 +4203,10 @@ Recommend exactly ONE great movie they would love. Provide response in format:
       res.setHeader("Content-Type", "video/mp4");
       res.setHeader("X-Content-Type-Options", "nosniff");
       res.setHeader("Cache-Control", "no-store, no-transform");
+      if (wantDownload) {
+        const safeFileName = buildSafeDownloadFilename(req.query.filename, normalized, "mp4", qualityPreset ? rawQuality : null);
+        res.setHeader("Content-Disposition", `attachment; filename="${safeFileName}"`);
+      }
 
       ff.stdout.pipe(res);
 
@@ -4183,7 +4276,7 @@ Recommend exactly ONE great movie they would love. Provide response in format:
           res.setHeader("Content-Range", upstreamRes.headers["content-range"]);
         }
         if (wantDownload) {
-          const safeFileName = decodeURIComponent(normalized.split("/").pop() || "movie.mp4").replace(/["\r\n\\/]/g, "_");
+          const safeFileName = buildSafeDownloadFilename(req.query.filename, normalized, ext);
           res.setHeader("Content-Disposition", `attachment; filename="${safeFileName}"`);
         }
 

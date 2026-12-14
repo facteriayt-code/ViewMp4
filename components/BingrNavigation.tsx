@@ -1,9 +1,9 @@
 import React, { useState } from 'react';
-import { Home, Dices, Sparkles, Tv, User as UserIcon, Clapperboard, MessageSquare, Users, ListMusic } from 'lucide-react';
+import { Home, Dices, Sparkles, Tv, User as UserIcon, Clapperboard, MessageSquare, Users, ListMusic, Layers } from 'lucide-react';
 import { User } from '../types.ts';
 import { PlatformId } from '../services/platformCatalog.ts';
 
-export type BingrNavTab = 'home' | 'directory' | 'search' | 'random' | 'recommendations' | 'watchparty' | 'playlists' | 'hubs' | 'account';
+export type BingrNavTab = 'home' | 'directory' | 'search' | 'random' | 'recommendations' | 'watchparty' | 'playlists' | 'franchises' | 'hubs' | 'account';
 
 interface BingrNavigationProps {
   activeTab: BingrNavTab;
@@ -18,6 +18,7 @@ interface BingrNavigationProps {
   onOpenGoogleChat?: () => void;
   onOpenWatchParty?: () => void;
   onOpenPlaylists?: () => void;
+  onOpenFranchises?: () => void;
   onSelectPlatform?: (platform: PlatformId) => void;
   onGoHome: () => void;
 }
@@ -32,6 +33,7 @@ export const BingrNavigation: React.FC<BingrNavigationProps> = ({
   onOpenChat,
   onOpenWatchParty,
   onOpenPlaylists,
+  onOpenFranchises,
   onSelectPlatform,
   onGoHome
 }) => {
@@ -70,6 +72,19 @@ export const BingrNavigation: React.FC<BingrNavigationProps> = ({
             onClick: () => {
               onTabChange('playlists');
               onOpenPlaylists();
+            }
+          }
+        ]
+      : []),
+    ...(onOpenFranchises
+      ? [
+          {
+            id: 'franchises' as BingrNavTab,
+            label: 'Franchises',
+            icon: Layers,
+            onClick: () => {
+              onTabChange('franchises');
+              onOpenFranchises();
             }
           }
         ]
@@ -248,7 +263,7 @@ export const BingrNavigation: React.FC<BingrNavigationProps> = ({
       <div className="md:hidden fixed bottom-3 left-1/2 -translate-x-1/2 z-[60] w-[94%] max-w-md">
         <div className="flex items-center justify-around h-14 bg-[#101014]/92 backdrop-blur-2xl border border-white/12 px-1.5 rounded-2xl shadow-[0_12px_36px_rgba(0,0,0,0.85)]">
           {navItems
-            .filter((item) => item.id !== 'hubs' && item.id !== 'random')
+            .filter((item) => item.id !== 'hubs' && item.id !== 'random' && item.id !== 'franchises')
             .map((item) => {
               const Icon = item.icon;
               const isActive = activeTab === item.id;

@@ -146,6 +146,51 @@
         "updatedAt": { "type": "number" }
       },
       "required": ["showId", "showTitle", "watchedKeys", "lastSeason", "lastEpisode", "updatedAt"]
+    },
+    "WatchPartyPoll": {
+      "title": "WatchPartyPoll",
+      "description": "Host poll inside a Watch Party room for voting on the next movie or series.",
+      "type": "object",
+      "properties": {
+        "question": { "type": "string", "maxLength": 160 },
+        "creatorId": { "type": "string", "maxLength": 128 },
+        "creatorName": { "type": "string", "maxLength": 80 },
+        "status": { "type": "string", "enum": ["open", "closed"] },
+        "winnerOptionId": { "type": "string", "maxLength": 64 },
+        "options": { "type": "array" },
+        "createdAt": { "type": "number" },
+        "updatedAt": { "type": "number" }
+      },
+      "required": ["question", "creatorId", "creatorName", "status", "options", "createdAt", "updatedAt"]
+    },
+    "WatchPartyPollVote": {
+      "title": "WatchPartyPollVote",
+      "description": "A participant vote on a Watch Party poll option.",
+      "type": "object",
+      "properties": {
+        "voterId": { "type": "string", "maxLength": 128 },
+        "voterName": { "type": "string", "maxLength": 80 },
+        "optionId": { "type": "string", "maxLength": 64 },
+        "updatedAt": { "type": "number" }
+      },
+      "required": ["voterId", "voterName", "optionId", "updatedAt"]
+    },
+    "TitleReview": {
+      "title": "TitleReview",
+      "description": "User rating and optional spoiler-blurred mini review for a movie or series.",
+      "type": "object",
+      "properties": {
+        "movieId": { "type": "string", "maxLength": 128 },
+        "movieTitle": { "type": "string", "maxLength": 200 },
+        "authorId": { "type": "string", "maxLength": 128 },
+        "authorName": { "type": "string", "maxLength": 80 },
+        "authorAvatar": { "type": "string", "maxLength": 600 },
+        "rating": { "type": "number" },
+        "text": { "type": "string", "maxLength": 600 },
+        "hasSpoiler": { "type": "boolean" },
+        "createdAt": { "type": "number" }
+      },
+      "required": ["movieId", "movieTitle", "authorId", "authorName", "rating", "text", "hasSpoiler", "createdAt"]
     }
   },
   "firestore": {
@@ -173,9 +218,21 @@
       "schema": "WatchPartyParticipant",
       "description": "Active viewers present in a Watch Party room."
     },
+    "/watch_parties/{roomId}/polls/{pollId}": {
+      "schema": "WatchPartyPoll",
+      "description": "Live host polls inside a Watch Party room to vote on the next title."
+    },
+    "/watch_parties/{roomId}/polls/{pollId}/votes/{voterId}": {
+      "schema": "WatchPartyPollVote",
+      "description": "Individual viewer votes for a Watch Party poll."
+    },
     "/playlists/{playlistId}": {
       "schema": "CustomPlaylist",
       "description": "User-created custom movie and series collections."
+    },
+    "/title_reviews/{reviewId}": {
+      "schema": "TitleReview",
+      "description": "Community star ratings and spoiler-blurred mini reviews per movie or series."
     },
     "/users/{userId}/episodeProgress/{showId}": {
       "schema": "ShowEpisodeProgress",

@@ -144,6 +144,45 @@ service cloud.firestore {
              data.updatedAt is number;
     }
 
+    // Watch Party Poll validation blueprints
+    function isValidPartyPoll(data) {
+      return data.keys().hasAll(['question', 'creatorId', 'creatorName', 'status', 'options', 'createdAt', 'updatedAt']) &&
+             data.keys().hasOnly(['question', 'creatorId', 'creatorName', 'status', 'winnerOptionId', 'options', 'createdAt', 'updatedAt']) &&
+             data.question is string && data.question.size() > 0 && data.question.size() <= 160 &&
+             data.creatorId is string && data.creatorId.size() > 0 && data.creatorId.size() <= 128 &&
+             data.creatorName is string && data.creatorName.size() > 0 && data.creatorName.size() <= 80 &&
+             (data.status == 'open' || data.status == 'closed') &&
+             (!('winnerOptionId' in data) || (data.winnerOptionId is string && data.winnerOptionId.size() <= 64)) &&
+             data.options is list && data.options.size() >= 2 && data.options.size() <= 4 &&
+             data.options[0] is map &&
+             data.createdAt is number &&
+             data.updatedAt is number;
+    }
+
+    function isValidPartyPollVote(data) {
+      return data.keys().hasAll(['voterId', 'voterName', 'optionId', 'updatedAt']) &&
+             data.keys().hasOnly(['voterId', 'voterName', 'optionId', 'updatedAt']) &&
+             data.voterId is string && data.voterId.size() > 0 && data.voterId.size() <= 128 &&
+             data.voterName is string && data.voterName.size() > 0 && data.voterName.size() <= 80 &&
+             data.optionId is string && data.optionId.size() > 0 && data.optionId.size() <= 64 &&
+             data.updatedAt is number;
+    }
+
+    // Title Mini-Review validation blueprint
+    function isValidTitleReview(data) {
+      return data.keys().hasAll(['movieId', 'movieTitle', 'authorId', 'authorName', 'rating', 'text', 'hasSpoiler', 'createdAt']) &&
+             data.keys().hasOnly(['movieId', 'movieTitle', 'authorId', 'authorName', 'authorAvatar', 'rating', 'text', 'hasSpoiler', 'createdAt']) &&
+             data.movieId is string && data.movieId.size() > 0 && data.movieId.size() <= 128 &&
+             data.movieTitle is string && data.movieTitle.size() > 0 && data.movieTitle.size() <= 200 &&
+             data.authorId is string && data.authorId.size() > 0 && data.authorId.size() <= 128 &&
+             data.authorName is string && data.authorName.size() > 0 && data.authorName.size() <= 80 &&
+             (!('authorAvatar' in data) || (data.authorAvatar is string && data.authorAvatar.size() <= 600)) &&
+             data.rating is number && data.rating >= 1 && data.rating <= 5 &&
+             data.text is string && data.text.size() > 0 && data.text.size() <= 600 &&
+             data.hasSpoiler is bool &&
+             data.createdAt is number;
+    }
+
     // Movies collection
     match /movies/{movieId} {
       allow read: if true;
@@ -203,6 +242,32 @@ service cloud.firestore {
         allow create, update: if isValidId(roomId) && isValidId(participantId) && isValidPartyParticipant(incoming()) && exists(/databases/$(database)/documents/watch_parties/$(roomId));
         allow delete: if isValidId(roomId) && isValidId(participantId);
       }
+
+      match /polls/{pollId} {
+        allow get: if isValidId(roomId) && isValidId(pollId) && exists(/databases/$(database)/documents/watch_parties/$(roomId));
+        allow list: if isValidId(roomId) && exists(/databases/$(database)/documents/watch_parties/$(roomId));
+        allow create: if isValidId(roomId) && isValidId(pollId) && isValidPartyPoll(incoming()) && incoming().status == 'open' && exists(/databases/$(database)/documents/watch_parties/$(roomId));
+        allow update: if isValidId(roomId) &&
+                         isValidId(pollId) &&
+                         isValidPartyPoll(incoming()) &&
+                         existing().status == 'open' &&
+                         incoming().creatorId == existing().creatorId &&
+                         incoming().createdAt == existing().createdAt &&
+                         incoming().diff(existing()).affectedKeys().hasOnly(['status', 'winnerOptionId', 'updatedAt']) &&
+                         exists(/databases/$(database)/documents/watch_parties/$(roomId));
+        allow delete: if false;
+
+        match /votes/{voterId} {
+          allow get: if isValidId(roomId) && isValidId(pollId) && isValidId(voterId) && exists(/databases/$(database)/documents/watch_parties/$(roomId)/polls/$(pollId));
+          allow list: if isValidId(roomId) && isValidId(pollId) && exists(/databases/$(database)/documents/watch_parties/$(roomId)/polls/$(pollId));
+          allow create, update: if isValidId(roomId) &&
+                                   isValidId(pollId) &&
+                                   isValidId(voterId) &&
+                                   isValidPartyPollVote(incoming()) &&
+                                   get(/databases/$(database)/documents/watch_parties/$(roomId)/polls/$(pollId)).data.status == 'open';
+          allow delete: if false;
+        }
+      }
     }
 
     // Custom Playlists / Collections
@@ -218,6 +283,15 @@ service cloud.firestore {
                          'title', 'description', 'isPublic', 'accentColor', 'coverPoster', 'items', 'updatedAt'
                        ]);
       allow delete: if isValidId(playlistId) && (isSignedIn() && existing().creatorId == request.auth.uid);
+    }
+
+    // Community Title Mini-Reviews & Star Ratings
+    match /title_reviews/{reviewId} {
+      allow get: if isValidId(reviewId);
+      allow list: if existing().movieId is string && existing().movieId.size() > 0;
+      allow create: if isValidId(reviewId) && isValidTitleReview(incoming());
+      allow update: if false;
+      allow delete: if isValidId(reviewId) && isSignedIn() && existing().authorId == request.auth.uid;
     }
 
     // Per-User Smart Episode Tracker

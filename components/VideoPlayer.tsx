@@ -45,6 +45,8 @@ import {
   searchGhuriServer,
   resolveGhuriItem,
   getGhuriStreamUrl,
+  getDirectoryDownloadUrl,
+  buildDownloadTitle,
   GhuriMatchResponse,
   GhuriSearchItem,
 } from '../services/movieDirectoryService.ts';
@@ -203,6 +205,7 @@ const VideoPlayer: React.FC<VideoPlayerProps> = ({
   const [forceVideoTranscode, setForceVideoTranscode] = useState<boolean>(false);
   const [directQuality, setDirectQuality] = useState<DirectStreamQuality>('auto');
   const [showQualityMenu, setShowQualityMenu] = useState<boolean>(false);
+  const [showDownloadMenu, setShowDownloadMenu] = useState<boolean>(false);
   const [mkvIssueReason, setMkvIssueReason] = useState<'no-audio' | 'decode-error' | null>(null);
   const [showMkvBanner, setShowMkvBanner] = useState<boolean>(true);
   const [copiedDirectLink, setCopiedDirectLink] = useState<boolean>(false);
@@ -923,10 +926,35 @@ const VideoPlayer: React.FC<VideoPlayerProps> = ({
     matchedPlusAlternate,
   ]);
 
+  const getDirectDownloadHref = (quality: DirectStreamQuality): string | null => {
+    const filename = buildDownloadTitle(movie.title, {
+      year: movie.year,
+      isTv: isSeries,
+      season,
+      episode,
+    });
+    if (activeServer.id === 'ghuri-direct' && activeServer.ghuriVideoPath) {
+      return getGhuriStreamUrl(activeServer.ghuriVideoPath, {
+        download: true,
+        quality,
+        audioTrack: ghuriAudioTrack,
+        filename,
+      });
+    }
+    if (activeServer.id === 'fsplus-direct') {
+      const dirHref = getPlusDirectoryHref(activeServer);
+      if (dirHref) {
+        return getDirectoryDownloadUrl(dirHref, { quality, filename });
+      }
+    }
+    return null;
+  };
+
   // Reset MKV audio monitor whenever active video source changes
   useEffect(() => {
     audioCheckDoneRef.current = false;
     setMkvIssueReason(null);
+    setShowDownloadMenu(false);
   }, [resolvedVideoUrl, activeServerId]);
 
   // Attach high-performance HLS player for .m3u8 direct streams
@@ -3140,6 +3168,7 @@ const VideoPlayer: React.FC<VideoPlayerProps> = ({
                         type="button"
                         onClick={() => {
                           setShowSettingsMenu(false);
+                          setShowDownloadMenu(false);
                           setShowQualityMenu((prev) => !prev);
                         }}
                         className={`h-8 px-2.5 rounded-lg border text-[11px] font-bold flex items-center gap-1 transition active:scale-95 whitespace-nowrap ${
@@ -3188,11 +3217,69 @@ const VideoPlayer: React.FC<VideoPlayerProps> = ({
                     </div>
                   )}
 
+                  {/* Direct Download / Save Episode Quality Picker (Ghuri & Plus Direct HD) */}
+                  {canScaleDirectQuality && (
+                    <div className="relative" onClick={(e) => e.stopPropagation()}>
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setShowSettingsMenu(false);
+                          setShowQualityMenu(false);
+                          setShowDownloadMenu((prev) => !prev);
+                        }}
+                        className={`h-8 px-2.5 rounded-lg border text-[11px] font-bold flex items-center gap-1 transition active:scale-95 whitespace-nowrap ${
+                          showDownloadMenu
+                            ? 'bg-amber-500 border-amber-400 text-black'
+                            : 'bg-white/10 hover:bg-amber-500/25 border-white/15 text-amber-300'
+                        }`}
+                        title={isSeries ? `Save S${season} E${episode}` : 'Direct Download'}
+                        aria-label="Download Video"
+                      >
+                        <Download className="w-3.5 h-3.5" />
+                        <span className="hidden sm:inline">{isSeries ? 'Save Ep' : 'Save'}</span>
+                      </button>
+
+                      {showDownloadMenu && (
+                        <div
+                          onClick={(e) => e.stopPropagation()}
+                          className="absolute bottom-11 right-0 z-[80] w-56 bg-[#141414]/95 backdrop-blur-xl border border-white/15 rounded-xl shadow-2xl p-1.5 space-y-0.5 text-xs"
+                        >
+                          <div className="px-2.5 py-1.5 text-[11px] font-semibold text-amber-300 border-b border-white/10 flex items-center justify-between">
+                            <span>{isSeries ? `Save S${season} · E${episode}` : 'Direct Download'}</span>
+                            <span className="text-[10px] text-white/45 font-normal">MP4 / Original</span>
+                          </div>
+                          {DIRECT_QUALITY_OPTIONS.map((opt) => {
+                            const href = getDirectDownloadHref(opt.id);
+                            if (!href) return null;
+                            return (
+                              <a
+                                key={opt.id}
+                                href={href}
+                                download
+                                onClick={() => setShowDownloadMenu(false)}
+                                className="w-full px-2.5 py-2 rounded-lg flex items-center justify-between text-left text-white/90 hover:bg-white/10 transition font-medium"
+                              >
+                                <span className="flex items-center gap-1.5">
+                                  <Download className="w-3 h-3 text-amber-400" />
+                                  <span>{opt.id === 'auto' ? 'Original File' : `${opt.label} MP4`}</span>
+                                </span>
+                                <span className="text-[10px] text-white/50">
+                                  {opt.id === 'auto' ? 'Fastest' : opt.hint}
+                                </span>
+                              </a>
+                            );
+                          })}
+                        </div>
+                      )}
+                    </div>
+                  )}
+
                   {/* Settings Gear (Speed, Quality, Servers, Audio Tracks, MKV Fix, Download, Report) */}
                   <button
                     type="button"
                     onClick={() => {
                       setShowQualityMenu(false);
+                      setShowDownloadMenu(false);
                       setShowSettingsMenu((prev) => !prev);
                     }}
                     className={`min-w-[38px] min-h-[40px] sm:min-w-[40px] flex items-center justify-center transition active:scale-90 ${

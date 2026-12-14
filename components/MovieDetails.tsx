@@ -2,11 +2,23 @@ import React, { useState, useEffect, useMemo, useRef } from 'react';
 import { 
   X, Play, Share2, Check, ArrowLeft, Star, Bookmark, Volume2, VolumeX,
   AlertTriangle, ExternalLink, Sparkles, Film, Clock, Tv, ChevronLeft, ChevronRight,
-  Heart, ThumbsUp, Download, HardDrive, CheckCircle2, ListPlus, Users
+  Heart, ThumbsUp, Download, HardDrive, CheckCircle2, ListPlus, Users,
+  Eye, EyeOff, Loader2, Trash2, MessageSquare
 } from 'lucide-react';
-import { Movie, User } from '../types.ts';
+import { Movie, TitleReview, User } from '../types.ts';
 import { isTvOrSeries, getStreamRipUrl, getMovieTmdbId, getMovieImdbId, isIndianContent } from '../services/streamService.ts';
-import { matchMovieInDirectory, matchMovieInGhuri, DirectoryMatchResponse, GhuriMatchResponse, isVerifiedFsPlusUrl } from '../services/movieDirectoryService.ts';
+import {
+  matchMovieInDirectory,
+  matchMovieInGhuri,
+  DirectoryMatchResponse,
+  GhuriMatchResponse,
+  isVerifiedFsPlusUrl,
+  DirectStreamQuality,
+  DIRECT_QUALITY_OPTIONS,
+  getGhuriStreamUrl,
+  getDirectoryDownloadUrl,
+  buildDownloadTitle
+} from '../services/movieDirectoryService.ts';
 import { fetchTmdbFullMovieDetails, TmdbFullMovieDetails, fetchSeasonEpisodes, TvEpisode, getUniqueEpisodeThumbnail } from '../services/watchmodeService.ts';
 import { ReportIssueModal } from './ReportIssueModal.tsx';
 import { isMovieSaved, isMovieLiked, toggleSaveMovie, toggleLikeMovie } from '../services/userLibraryService.ts';
@@ -18,6 +30,8 @@ import {
   getNextUnwatchedEpisode,
   subscribeToEpisodeTracker
 } from '../services/episodeTrackerService.ts';
+import { subscribeTitleReviews, submitTitleReview, deleteTitleReview } from '../services/titleReviewService.ts';
+import { auth } from '../firebase.ts';
 
 interface MovieDetailsProps {
   movie: Movie;
@@ -29,18 +43,22 @@ interface MovieDetailsProps {
   onEdit: (movie: Movie) => void;
   onAddToPlaylist?: (movie: Movie) => void;
   onStartWatchParty?: (movie: Movie, season?: number, episode?: number) => void;
+  onOpenPerson?: (personId: number, name?: string, roleHint?: string) => void;
+  onOpenFranchise?: (collectionId: number, name?: string) => void;
 }
 
 export const MovieDetails: React.FC<MovieDetailsProps> = ({ 
   movie, 
   allMovies, 
-  user: _user, 
+  user, 
   onClose, 
   onPlay, 
   onMovieSelect, 
   onEdit: _onEdit,
   onAddToPlaylist,
-  onStartWatchParty
+  onStartWatchParty,
+  onOpenPerson,
+  onOpenFranchise
 }) => {
   const [copied, setCopied] = useState(false);
   const [isBookmarked, setIsBookmarked] = useState(false);
@@ -62,9 +80,45 @@ export const MovieDetails: React.FC<MovieDetailsProps> = ({
   const [isLiked, setIsLiked] = useState(false);
   const [trackerTick, setTrackerTick] = useState(0);
 
+  // Direct Download quality menu state (Hero + Per-Episode)
+  const [showHeroDownloadMenu, setShowHeroDownloadMenu] = useState(false);
+  const [openEpisodeDownload, setOpenEpisodeDownload] = useState<number | null>(null);
+  const [episodeDownloadCache, setEpisodeDownloadCache] = useState<
+    Record<
+      string,
+      {
+        loading: boolean;
+        ghuri?: GhuriMatchResponse | null;
+        direct?: DirectoryMatchResponse | null;
+      }
+    >
+  >({});
+
+  // Community Mini-Reviews & Spoiler Blur state
+  const [reviews, setReviews] = useState<TitleReview[]>([]);
+  const [reviewRating, setReviewRating] = useState<number>(5);
+  const [reviewText, setReviewText] = useState<string>('');
+  const [reviewHasSpoiler, setReviewHasSpoiler] = useState<boolean>(false);
+  const [isSubmittingReview, setIsSubmittingReview] = useState<boolean>(false);
+  const [reviewError, setReviewError] = useState<string | null>(null);
+  const [revealedSpoilers, setRevealedSpoilers] = useState<Record<string, boolean>>({});
+
   useEffect(() => {
     return subscribeToEpisodeTracker(() => setTrackerTick((t) => t + 1));
   }, []);
+
+  useEffect(() => {
+    setReviews([]);
+    setRevealedSpoilers({});
+    setReviewError(null);
+    return subscribeTitleReviews(movie.id, setReviews);
+  }, [movie.id]);
+
+  useEffect(() => {
+    setShowHeroDownloadMenu(false);
+    setOpenEpisodeDownload(null);
+    setEpisodeDownloadCache({});
+  }, [movie.id, selectedSeason]);
 
   // Check watchlist and like storage
   useEffect(() => {
@@ -198,6 +252,120 @@ export const MovieDetails: React.FC<MovieDetailsProps> = ({
       isTv
     });
   };
+
+  const getHeroDownloadHref = (quality: DirectStreamQuality): string | null => {
+    const filename = buildDownloadTitle(movie.title, {
+      year: movie.year,
+      isTv,
+      season: selectedSeason,
+      episode: selectedEpisode,
+    });
+    if (ghuriMatch?.found && ghuriMatch.videoPath) {
+      return getGhuriStreamUrl(ghuriMatch.videoPath, {
+        download: true,
+        quality,
+        filename,
+      });
+    }
+    if (directMatch?.found && directMatch.video?.href) {
+      return getDirectoryDownloadUrl(directMatch.video.href, {
+        quality,
+        filename,
+      });
+    }
+    return null;
+  };
+
+  const handleToggleEpisodeDownload = async (epNumber: number) => {
+    if (openEpisodeDownload === epNumber) {
+      setOpenEpisodeDownload(null);
+      return;
+    }
+    setOpenEpisodeDownload(epNumber);
+    const cacheKey = `S${selectedSeason}E${epNumber}`;
+    if (episodeDownloadCache[cacheKey]) return;
+
+    setEpisodeDownloadCache((prev) => ({
+      ...prev,
+      [cacheKey]: { loading: true },
+    }));
+
+    const params = {
+      title: movie.title,
+      year: movie.year,
+      tmdbId: getMovieTmdbId(movie),
+      imdbId: getMovieImdbId(movie),
+      isTv: true,
+      isIndian: isIndianContent(movie),
+      season: selectedSeason,
+      episode: epNumber,
+    };
+
+    const [ghuriRes, dirRes] = await Promise.all([
+      matchMovieInGhuri(params).catch(() => null),
+      matchMovieInDirectory(params).catch(() => null),
+    ]);
+
+    setEpisodeDownloadCache((prev) => ({
+      ...prev,
+      [cacheKey]: {
+        loading: false,
+        ghuri: ghuriRes?.found && ghuriRes.videoPath ? ghuriRes : null,
+        direct: dirRes?.found && dirRes.video?.href ? dirRes : null,
+      },
+    }));
+  };
+
+  const getEpisodeDownloadHref = (epNumber: number, quality: DirectStreamQuality): string | null => {
+    const entry = episodeDownloadCache[`S${selectedSeason}E${epNumber}`];
+    if (!entry) return null;
+    const filename = buildDownloadTitle(movie.title, {
+      year: movie.year,
+      isTv: true,
+      season: selectedSeason,
+      episode: epNumber,
+    });
+    if (entry.ghuri?.videoPath) {
+      return getGhuriStreamUrl(entry.ghuri.videoPath, {
+        download: true,
+        quality,
+        filename,
+      });
+    }
+    if (entry.direct?.video?.href) {
+      return getDirectoryDownloadUrl(entry.direct.video.href, {
+        quality,
+        filename,
+      });
+    }
+    return null;
+  };
+
+  const handleSubmitReview = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!reviewText.trim() || isSubmittingReview) return;
+    setIsSubmittingReview(true);
+    setReviewError(null);
+    try {
+      await submitTitleReview(
+        movie,
+        { rating: reviewRating, text: reviewText, hasSpoiler: reviewHasSpoiler },
+        user
+      );
+      setReviewText('');
+      setReviewHasSpoiler(false);
+    } catch (err: any) {
+      setReviewError(err?.message || 'Could not post review right now.');
+    } finally {
+      setIsSubmittingReview(false);
+    }
+  };
+
+  const averageCommunityRating = useMemo(() => {
+    if (reviews.length === 0) return null;
+    const sum = reviews.reduce((acc, r) => acc + (r.rating || 0), 0);
+    return (sum / reviews.length).toFixed(1);
+  }, [reviews]);
 
   const scrollCast = (dir: 'left' | 'right') => {
     if (castScrollRef.current) {
@@ -546,29 +714,73 @@ export const MovieDetails: React.FC<MovieDetailsProps> = ({
                 </button>
               )}
 
-              {/* Direct File Download (Ghuri / Plus.net.bd) or StreamRip Download */}
-              <a
-                href={
-                  ghuriMatch?.found && ghuriMatch.downloadUrl
-                    ? ghuriMatch.downloadUrl
-                    : directMatch?.found && directMatch.video?.directUrl && isVerifiedFsPlusUrl(directMatch.video.directUrl)
-                      ? directMatch.video.directUrl
-                      : getStreamRipUrl(movie, selectedSeason, selectedEpisode)
-                }
-                target="_blank"
-                rel="noopener noreferrer"
-                download={ghuriMatch?.found || directMatch?.found ? true : undefined}
-                className="w-11 h-11 md:w-12 md:h-12 rounded-full flex items-center justify-center border transition-all duration-300 active:scale-95 bg-white/10 hover:bg-amber-500/20 hover:border-amber-500/40 border-white/20 text-white hover:text-amber-300 backdrop-blur-md"
-                title={
-                  ghuriMatch?.found
-                    ? `Direct HD Download from Ghuri (${ghuriMatch.sizeFormatted || movie.title})`
-                    : directMatch?.found
-                      ? `Direct HD Download (${directMatch.video?.sizeFormatted || movie.title})`
-                      : `Download / Open in StreamRip (${movie.title})`
-                }
-              >
-                <Download className="w-4 h-4 md:w-5 md:h-5 text-amber-400" />
-              </a>
+              {/* Direct File Download with Quality Selector (Ghuri / Plus.net.bd) or StreamRip */}
+              {(ghuriMatch?.found && ghuriMatch.videoPath) || (directMatch?.found && directMatch.video?.href) ? (
+                <div className="relative">
+                  <button
+                    type="button"
+                    onClick={() => setShowHeroDownloadMenu((prev) => !prev)}
+                    className={`h-11 md:h-12 px-3.5 rounded-full flex items-center justify-center gap-1.5 border transition-all duration-300 active:scale-95 backdrop-blur-md ${
+                      showHeroDownloadMenu
+                        ? 'bg-amber-500 border-amber-400 text-black font-bold'
+                        : 'bg-white/10 hover:bg-amber-500/20 hover:border-amber-500/40 border-white/20 text-white hover:text-amber-300'
+                    }`}
+                    title="Direct HD Download with Quality Options"
+                  >
+                    <Download className={`w-4 h-4 md:w-5 md:h-5 ${showHeroDownloadMenu ? 'text-black' : 'text-amber-400'}`} />
+                    <span className="hidden sm:inline text-xs font-bold whitespace-nowrap">
+                      {isTv ? `Save S${selectedSeason}E${selectedEpisode}` : 'Download'}
+                    </span>
+                  </button>
+
+                  {showHeroDownloadMenu && (
+                    <div
+                      onClick={(e) => e.stopPropagation()}
+                      className="absolute bottom-14 right-0 sm:left-0 sm:right-auto z-50 w-60 bg-[#141418]/98 backdrop-blur-2xl border border-white/15 rounded-2xl shadow-2xl p-2 space-y-1 text-xs"
+                    >
+                      <div className="px-2.5 py-1.5 border-b border-white/10 flex items-center justify-between">
+                        <span className="font-bold text-amber-300">
+                          {ghuriMatch?.found ? 'Ghuri Direct Download' : 'Plus Direct Download'}
+                        </span>
+                        <span className="text-[10px] text-white/45">
+                          {ghuriMatch?.sizeFormatted || directMatch?.video?.sizeFormatted || 'HD'}
+                        </span>
+                      </div>
+                      {DIRECT_QUALITY_OPTIONS.map((opt) => {
+                        const href = getHeroDownloadHref(opt.id);
+                        if (!href) return null;
+                        return (
+                          <a
+                            key={opt.id}
+                            href={href}
+                            download
+                            onClick={() => setShowHeroDownloadMenu(false)}
+                            className="w-full px-2.5 py-2 rounded-xl flex items-center justify-between text-white/90 hover:bg-white/10 transition font-medium"
+                          >
+                            <span className="flex items-center gap-2">
+                              <Download className="w-3.5 h-3.5 text-amber-400" />
+                              <span>{opt.id === 'auto' ? 'Original File' : `${opt.label} MP4`}</span>
+                            </span>
+                            <span className="text-[10px] text-white/50">
+                              {opt.id === 'auto' ? 'Fastest' : opt.hint}
+                            </span>
+                          </a>
+                        );
+                      })}
+                    </div>
+                  )}
+                </div>
+              ) : (
+                <a
+                  href={getStreamRipUrl(movie, selectedSeason, selectedEpisode)}
+                  target="_blank"
+                  rel="noopener noreferrer"
+                  className="w-11 h-11 md:w-12 md:h-12 rounded-full flex items-center justify-center border transition-all duration-300 active:scale-95 bg-white/10 hover:bg-amber-500/20 hover:border-amber-500/40 border-white/20 text-white hover:text-amber-300 backdrop-blur-md"
+                  title={`Download / Open in StreamRip (${movie.title})`}
+                >
+                  <Download className="w-4 h-4 md:w-5 md:h-5 text-amber-400" />
+                </a>
+              )}
             </div>
           </div>
         </div>
@@ -673,15 +885,18 @@ export const MovieDetails: React.FC<MovieDetailsProps> = ({
               <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">
                 {currentSeasonEpisodes.map((ep) => {
                   const watched = isEpisodeWatched(movie.id, selectedSeason, ep.number);
+                  const epKey = `S${selectedSeason}E${ep.number}`;
+                  const epDlEntry = episodeDownloadCache[epKey];
+                  const isDlOpen = openEpisodeDownload === ep.number;
                   return (
                     <div
                       key={ep.number}
                       onClick={() => handlePlayAction(selectedSeason, ep.number)}
-                      className={`group/ep relative rounded-xl overflow-hidden bg-[#12141c] border cursor-pointer transition-all duration-300 hover:-translate-y-1 shadow-lg flex flex-col ${
+                      className={`group/ep relative rounded-xl bg-[#12141c] border cursor-pointer transition-all duration-300 hover:-translate-y-1 shadow-lg flex flex-col ${
                         watched ? 'border-emerald-500/40' : 'border-white/10 hover:border-white/30'
                       }`}
                     >
-                      <div className="relative aspect-video w-full overflow-hidden bg-zinc-950">
+                      <div className="relative aspect-video w-full overflow-hidden rounded-t-xl bg-zinc-950">
                         <img 
                           src={ep.thumbnail || movie.backdrop || movie.thumbnail || "https://images.unsplash.com/photo-1489599849927-2ee91cede3ba?q=80&w=1080&auto=format&fit=crop"} 
                           alt={ep.title} 
@@ -689,6 +904,23 @@ export const MovieDetails: React.FC<MovieDetailsProps> = ({
                         />
                         <div className="absolute inset-0 bg-gradient-to-t from-black/80 via-transparent to-transparent" />
                         
+                        {/* Save Episode Download Button */}
+                        <button
+                          type="button"
+                          onClick={(e) => {
+                            e.stopPropagation();
+                            void handleToggleEpisodeDownload(ep.number);
+                          }}
+                          title={`Save Episode ${ep.number}`}
+                          className={`absolute top-2 right-12 z-10 w-8 h-8 rounded-full flex items-center justify-center transition ${
+                            isDlOpen
+                              ? 'bg-amber-400 text-black shadow-lg'
+                              : 'bg-black/65 text-amber-300 hover:bg-amber-400 hover:text-black border border-white/20'
+                          }`}
+                        >
+                          <Download className="w-3.5 h-3.5" />
+                        </button>
+
                         {/* Watched Toggle Button */}
                         <button
                           type="button"
@@ -707,7 +939,7 @@ export const MovieDetails: React.FC<MovieDetailsProps> = ({
                         </button>
 
                         {/* Play Badge */}
-                        <div className="absolute inset-0 flex items-center justify-center opacity-0 group-hover/ep:opacity-100 transition-opacity">
+                        <div className="absolute inset-0 flex items-center justify-center opacity-0 group-hover/ep:opacity-100 transition-opacity pointer-events-none">
                           <div className="w-10 h-10 rounded-full bg-white text-black flex items-center justify-center shadow-xl">
                             <Play className="w-4 h-4 fill-black ml-0.5" />
                           </div>
@@ -724,6 +956,68 @@ export const MovieDetails: React.FC<MovieDetailsProps> = ({
                           )}
                         </div>
                       </div>
+
+                      {/* Inline Episode Save Quality Popover */}
+                      {isDlOpen && (
+                        <div
+                          onClick={(e) => e.stopPropagation()}
+                          className="p-2.5 bg-[#0c0d12] border-t border-amber-400/25 space-y-1.5 text-xs"
+                        >
+                          <div className="flex items-center justify-between text-[11px]">
+                            <span className="font-bold text-amber-300">
+                              Save S{selectedSeason} · E{ep.number}
+                            </span>
+                            <button
+                              type="button"
+                              onClick={() => setOpenEpisodeDownload(null)}
+                              className="text-white/50 hover:text-white"
+                            >
+                              <X className="w-3.5 h-3.5" />
+                            </button>
+                          </div>
+
+                          {!epDlEntry || epDlEntry.loading ? (
+                            <div className="flex items-center gap-2 py-2 text-white/60">
+                              <Loader2 className="w-3.5 h-3.5 animate-spin text-amber-400" />
+                              <span>Checking direct servers…</span>
+                            </div>
+                          ) : epDlEntry.ghuri || epDlEntry.direct ? (
+                            <div className="grid grid-cols-2 gap-1.5">
+                              {DIRECT_QUALITY_OPTIONS.map((opt) => {
+                                const href = getEpisodeDownloadHref(ep.number, opt.id);
+                                if (!href) return null;
+                                return (
+                                  <a
+                                    key={opt.id}
+                                    href={href}
+                                    download
+                                    onClick={() => setOpenEpisodeDownload(null)}
+                                    className="px-2 py-1.5 rounded-lg bg-white/5 hover:bg-amber-500/20 border border-white/10 hover:border-amber-400/40 text-white/90 flex items-center justify-between transition"
+                                  >
+                                    <span className="font-semibold">
+                                      {opt.id === 'auto' ? 'Original' : opt.label}
+                                    </span>
+                                    <Download className="w-3 h-3 text-amber-400" />
+                                  </a>
+                                );
+                              })}
+                            </div>
+                          ) : (
+                            <div className="flex items-center justify-between gap-2 py-1">
+                              <span className="text-[11px] text-white/55">Not on direct HD server</span>
+                              <a
+                                href={getStreamRipUrl(movie, selectedSeason, ep.number)}
+                                target="_blank"
+                                rel="noopener noreferrer"
+                                className="px-2.5 py-1 rounded-lg bg-white/10 hover:bg-white/20 text-white font-semibold inline-flex items-center gap-1"
+                              >
+                                <span>Mirror</span>
+                                <ExternalLink className="w-3 h-3" />
+                              </a>
+                            </div>
+                          )}
+                        </div>
+                      )}
 
                       <div className="p-3 space-y-1">
                         <h4 className="text-sm font-bold text-white group-hover/ep:text-red-400 transition-colors truncate">
@@ -771,11 +1065,14 @@ export const MovieDetails: React.FC<MovieDetailsProps> = ({
               className="flex space-x-4 overflow-x-auto no-scrollbar scroll-smooth py-2"
             >
               {details.cast.map((actor) => (
-                <div 
-                  key={actor.id} 
-                  className="flex-none w-28 sm:w-32 flex flex-col items-center text-center group/cast"
+                <button
+                  key={actor.id}
+                  type="button"
+                  onClick={() => onOpenPerson?.(actor.id, actor.name, 'Actor')}
+                  className="flex-none w-28 sm:w-32 flex flex-col items-center text-center group/cast cursor-pointer focus:outline-none"
+                  title={`Explore ${actor.name}'s filmography`}
                 >
-                  <div className="w-20 h-20 sm:w-24 sm:h-24 rounded-full overflow-hidden bg-zinc-900 border border-white/10 group-hover/cast:border-white/40 transition-all duration-300 mb-2 shadow-lg">
+                  <div className="w-20 h-20 sm:w-24 sm:h-24 rounded-full overflow-hidden bg-zinc-900 border border-white/10 group-hover/cast:border-red-500/70 transition-all duration-300 mb-2 shadow-lg">
                     {actor.profilePath ? (
                       <img 
                         src={actor.profilePath} 
@@ -790,12 +1087,12 @@ export const MovieDetails: React.FC<MovieDetailsProps> = ({
                     )}
                   </div>
                   <span className="text-xs sm:text-sm font-bold text-white group-hover/cast:text-red-400 transition-colors truncate w-full">
-                    {actor.character}
-                  </span>
-                  <span className="text-[11px] text-white/50 truncate w-full">
                     {actor.name}
                   </span>
-                </div>
+                  <span className="text-[11px] text-white/50 truncate w-full">
+                    {actor.character}
+                  </span>
+                </button>
               ))}
             </div>
           </section>
@@ -825,10 +1122,16 @@ export const MovieDetails: React.FC<MovieDetailsProps> = ({
             
             <button
               type="button"
-              onClick={() => handlePlayAction()}
+              onClick={() => {
+                if (onOpenFranchise && details.collection) {
+                  onOpenFranchise(details.collection.id, details.collection.name);
+                } else {
+                  handlePlayAction();
+                }
+              }}
               className="relative z-10 shrink-0 bg-white hover:bg-zinc-200 text-black px-6 py-2.5 rounded-full font-bold text-xs uppercase tracking-wider transition active:scale-95 shadow-xl"
             >
-              Stream Full Saga
+              Explore Full Saga
             </button>
           </section>
         )}
@@ -940,8 +1243,23 @@ export const MovieDetails: React.FC<MovieDetailsProps> = ({
           {/* Grid of specs */}
           <div className="grid grid-cols-2 sm:grid-cols-4 gap-4 pt-2 text-xs border-t border-white/[0.06]">
             <div>
-              <span className="text-gray-400 block mb-1">Director</span>
-              <span className="text-white font-semibold">{details?.director || 'Acclaimed Filmmaker'}</span>
+              <span className="text-gray-400 block mb-1">{isTv ? 'Creator / Director' : 'Director'}</span>
+              {details?.directors && details.directors.length > 0 && onOpenPerson ? (
+                <div className="flex flex-wrap gap-x-2 gap-y-1">
+                  {details.directors.map((dir) => (
+                    <button
+                      key={dir.id}
+                      type="button"
+                      onClick={() => onOpenPerson(dir.id, dir.name, dir.character || 'Director')}
+                      className="text-white hover:text-red-400 font-semibold underline decoration-white/30 hover:decoration-red-400 underline-offset-4 transition text-left"
+                    >
+                      {dir.name}
+                    </button>
+                  ))}
+                </div>
+              ) : (
+                <span className="text-white font-semibold">{details?.director || 'Acclaimed Filmmaker'}</span>
+              )}
             </div>
 
             <div>
@@ -966,6 +1284,191 @@ export const MovieDetails: React.FC<MovieDetailsProps> = ({
               </div>
             )}
           </div>
+        </section>
+
+        {/* ── 6. Community Ratings & Spoiler-Safe Mini Reviews ── */}
+        <section className="bg-white/[0.02] border border-white/[0.08] rounded-2xl p-6 sm:p-8 backdrop-blur-xl space-y-6">
+          <div className="flex flex-wrap items-center justify-between gap-3">
+            <div className="flex items-center gap-3">
+              <MessageSquare className="w-5 h-5 text-red-500" />
+              <h4 className="text-lg font-bold text-white tracking-tight">
+                Community Reviews
+              </h4>
+              {averageCommunityRating && (
+                <span className="inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full bg-amber-500/15 border border-amber-400/30 text-amber-300 text-xs font-bold">
+                  <Star className="w-3 h-3 fill-amber-400 text-amber-400" />
+                  {averageCommunityRating} / 5 ({reviews.length})
+                </span>
+              )}
+            </div>
+            <span className="text-xs text-white/45">
+              Spoiler-tagged reviews stay blurred until clicked
+            </span>
+          </div>
+
+          {/* Review Composer */}
+          <form onSubmit={handleSubmitReview} className="space-y-3 bg-black/40 border border-white/10 rounded-xl p-4">
+            <div className="flex flex-wrap items-center justify-between gap-3">
+              <div className="flex items-center gap-1.5">
+                <span className="text-xs text-white/60 mr-1">Your rating:</span>
+                {[1, 2, 3, 4, 5].map((starVal) => (
+                  <button
+                    key={starVal}
+                    type="button"
+                    onClick={() => setReviewRating(starVal)}
+                    className="p-0.5 transition hover:scale-110"
+                    title={`Rate ${starVal} star${starVal > 1 ? 's' : ''}`}
+                  >
+                    <Star
+                      className={`w-5 h-5 ${
+                        starVal <= reviewRating
+                          ? 'fill-amber-400 text-amber-400'
+                          : 'text-white/25'
+                      }`}
+                    />
+                  </button>
+                ))}
+              </div>
+
+              <label className="inline-flex items-center gap-2 text-xs text-white/75 cursor-pointer select-none">
+                <input
+                  type="checkbox"
+                  checked={reviewHasSpoiler}
+                  onChange={(e) => setReviewHasSpoiler(e.target.checked)}
+                  className="rounded border-white/25 bg-white/10 text-red-600 focus:ring-red-500"
+                />
+                <span>Contains spoilers</span>
+              </label>
+            </div>
+
+            <textarea
+              value={reviewText}
+              onChange={(e) => setReviewText(e.target.value)}
+              maxLength={600}
+              rows={2}
+              placeholder={`Share your quick take on ${movie.title}…`}
+              className="w-full rounded-xl bg-white/[0.04] border border-white/10 focus:border-white/30 px-3.5 py-2.5 text-sm text-white placeholder-white/40 outline-none resize-none"
+            />
+
+            {reviewError && (
+              <p className="text-xs text-red-400">{reviewError}</p>
+            )}
+
+            <div className="flex items-center justify-between">
+              <span className="text-[11px] text-white/40">{reviewText.length}/600</span>
+              <button
+                type="submit"
+                disabled={!reviewText.trim() || isSubmittingReview}
+                className="px-4 py-1.5 rounded-full bg-white hover:bg-zinc-200 disabled:opacity-40 text-black text-xs font-bold transition active:scale-95"
+              >
+                {isSubmittingReview ? 'Posting…' : 'Post Review'}
+              </button>
+            </div>
+          </form>
+
+          {/* Review List */}
+          {reviews.length === 0 ? (
+            <p className="text-sm text-white/45 py-2">
+              No community reviews yet. Be the first to rate and review {movie.title}.
+            </p>
+          ) : (
+            <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
+              {reviews.map((rev) => {
+                const isRevealed = Boolean(revealedSpoilers[rev.id]);
+                const isOwnReview = Boolean(
+                  (auth.currentUser?.uid && rev.authorId === auth.currentUser.uid) ||
+                  (user?.id && rev.authorId === user.id)
+                );
+                return (
+                  <div
+                    key={rev.id}
+                    className="rounded-xl bg-white/[0.03] border border-white/[0.08] p-4 space-y-2.5 flex flex-col justify-between"
+                  >
+                    <div className="flex items-center justify-between gap-2">
+                      <div className="flex items-center gap-2.5 min-w-0">
+                        <img
+                          src={rev.authorAvatar}
+                          alt={rev.authorName}
+                          className="w-8 h-8 rounded-full object-cover border border-white/15 shrink-0"
+                        />
+                        <div className="min-w-0">
+                          <div className="text-xs font-bold text-white truncate">{rev.authorName}</div>
+                          <div className="flex items-center gap-0.5 mt-0.5">
+                            {[1, 2, 3, 4, 5].map((s) => (
+                              <Star
+                                key={s}
+                                className={`w-3 h-3 ${
+                                  s <= rev.rating
+                                    ? 'fill-amber-400 text-amber-400'
+                                    : 'text-white/20'
+                                }`}
+                              />
+                            ))}
+                          </div>
+                        </div>
+                      </div>
+
+                      <div className="flex items-center gap-2 shrink-0">
+                        {rev.hasSpoiler && (
+                          <span className="text-[10px] font-bold uppercase tracking-wider px-2 py-0.5 rounded bg-amber-500/20 text-amber-300 border border-amber-400/30">
+                            Spoiler
+                          </span>
+                        )}
+                        {isOwnReview && auth.currentUser?.uid && (
+                          <button
+                            type="button"
+                            onClick={() => void deleteTitleReview(rev.id)}
+                            className="p-1.5 rounded-lg text-white/40 hover:text-red-400 hover:bg-white/5 transition"
+                            title="Delete your review"
+                          >
+                            <Trash2 className="w-3.5 h-3.5" />
+                          </button>
+                        )}
+                      </div>
+                    </div>
+
+                    {rev.hasSpoiler && !isRevealed ? (
+                      <div className="relative rounded-lg overflow-hidden">
+                        <p className="text-xs sm:text-sm text-white/75 leading-relaxed blur-sm select-none pointer-events-none">
+                          {rev.text}
+                        </p>
+                        <div className="absolute inset-0 flex items-center justify-center bg-black/35">
+                          <button
+                            type="button"
+                            onClick={() =>
+                              setRevealedSpoilers((prev) => ({ ...prev, [rev.id]: true }))
+                            }
+                            className="px-3 py-1.5 rounded-full bg-zinc-900/95 hover:bg-zinc-800 border border-white/20 text-xs font-semibold text-white inline-flex items-center gap-1.5 shadow-lg transition"
+                          >
+                            <Eye className="w-3.5 h-3.5 text-amber-400" />
+                            <span>Reveal spoiler</span>
+                          </button>
+                        </div>
+                      </div>
+                    ) : (
+                      <div className="space-y-1.5">
+                        <p className="text-xs sm:text-sm text-white/80 leading-relaxed whitespace-pre-wrap break-words">
+                          {rev.text}
+                        </p>
+                        {rev.hasSpoiler && isRevealed && (
+                          <button
+                            type="button"
+                            onClick={() =>
+                              setRevealedSpoilers((prev) => ({ ...prev, [rev.id]: false }))
+                            }
+                            className="text-[11px] text-white/45 hover:text-white inline-flex items-center gap-1 transition"
+                          >
+                            <EyeOff className="w-3 h-3" />
+                            <span>Hide spoiler</span>
+                          </button>
+                        )}
+                      </div>
+                    )}
+                  </div>
+                );
+              })}
+            </div>
+          )}
         </section>
       </main>
 
