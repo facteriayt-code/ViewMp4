@@ -61,6 +61,23 @@ interface JioHotstarReplicaProps {
   onSelectMovie: (movie: Movie) => void;
 }
 
+const IPL_AUCTION_FEATURED: Movie = {
+  id: 'live-ipl-auction-2027',
+  title: 'TATA IPL 2027 Player Auction',
+  description:
+    'Watch the TATA IPL 2027 Player Auction LIVE in Hindi on JioHotstar. Follow every bid, marquee signing, and squad strategy in real time.',
+  thumbnail: '/assets/ipl-auction-poster.jpg',
+  poster: '/assets/ipl-auction-poster.jpg',
+  backdrop: '/assets/ipl-auction-poster.jpg',
+  genre: 'Cricket • Live Sports',
+  year: 2027,
+  rating: 'LIVE',
+  views: 50000000,
+  isTv: false,
+  isLive: true,
+  liveStreamUrl: 'https://cricketarmy.pages.dev/?Hindi-2',
+};
+
 type JioTab = 'home' | 'search' | 'myspace';
 type JioMode = 'jiohotstar' | 'tadka';
 type JioContentFilter = 'All' | 'TV' | 'Movies' | 'Sports';
@@ -304,10 +321,14 @@ export const JioHotstarReplica: React.FC<JioHotstarReplicaProps> = ({
   }, [jioBasePool, topMode, contentFilter]);
 
   const heroCards = useMemo(() => {
-    return filteredPool.filter((m) => m.thumbnail || m.poster).slice(0, 6);
-  }, [filteredPool]);
+    const rest = filteredPool.filter((m) => m.thumbnail || m.poster).slice(0, 5);
+    if (contentFilter === 'Movies' || contentFilter === 'TV') {
+      return rest;
+    }
+    return [IPL_AUCTION_FEATURED, ...rest];
+  }, [filteredPool, contentFilter]);
 
-  const activeHero = heroCards[heroIndex % Math.max(1, heroCards.length)] || jioBasePool[0];
+  const activeHero = heroCards[heroIndex % Math.max(1, heroCards.length)] || IPL_AUCTION_FEATURED;
   const nextHero = heroCards[(heroIndex + 1) % Math.max(1, heroCards.length)];
 
   const newOnJioHotstar = useMemo(() => {
@@ -346,7 +367,7 @@ export const JioHotstarReplica: React.FC<JioHotstarReplicaProps> = ({
     const matched = jioBasePool.filter((m) =>
       /action|sport|adventure|war|thriller/i.test(`${m.genre} ${m.title}`)
     );
-    return dedupeMovies([...matched, ...jioBasePool]).slice(0, 10);
+    return dedupeMovies([IPL_AUCTION_FEATURED, ...matched, ...jioBasePool]).slice(0, 10);
   }, [jioBasePool]);
 
   // Peacock's Finest / Disney+ Originals (2:3 vertical posters)
@@ -549,68 +570,112 @@ export const JioHotstarReplica: React.FC<JioHotstarReplicaProps> = ({
                     alt={activeHero.title}
                     loading="eager"
                     fetchPriority="high"
-                    className="w-full h-full object-cover object-top group-hover:scale-[1.03] transition-transform duration-500"
+                    className={`w-full h-full object-cover ${
+                      activeHero.id === IPL_AUCTION_FEATURED.id ? 'object-center' : 'object-top'
+                    } group-hover:scale-[1.03] transition-transform duration-500`}
                   />
 
-                  {/* Smooth bottom dark fade */}
-                  <div className="absolute inset-0 bg-gradient-to-t from-black via-black/40 to-transparent pointer-events-none" />
-                  <div className="absolute inset-x-0 bottom-0 h-[52%] bg-gradient-to-t from-[#08090d] via-black/75 to-transparent pointer-events-none" />
+                  {activeHero.id === IPL_AUCTION_FEATURED.id ? (
+                    <>
+                      {/* Subtle bottom edge vignette only so poster artwork, LIVE 5Cr Views badge, and TATA IPL 2027 branding stay crisp */}
+                      <div className="absolute inset-x-0 bottom-0 h-24 bg-gradient-to-t from-black/65 via-black/20 to-transparent pointer-events-none" />
+                      <div className="absolute bottom-3.5 right-3.5 sm:bottom-4 sm:right-4 flex flex-col items-center gap-2.5 z-10">
+                        <button
+                          type="button"
+                          onClick={(e) => {
+                            e.stopPropagation();
+                            toggleSaveMovie(activeHero);
+                          }}
+                          className={`w-10 h-10 rounded-full border backdrop-blur-md flex items-center justify-center transition active:scale-90 ${
+                            savedIds.has(activeHero.id)
+                              ? 'bg-gradient-to-r from-[#0e74ff] to-[#e11d74] border-white/40 text-white'
+                              : 'bg-black/60 border-white/30 text-white hover:bg-black/80'
+                          }`}
+                          aria-label="Add to watchlist"
+                        >
+                          {savedIds.has(activeHero.id) ? (
+                            <Check className="w-4 h-4" />
+                          ) : (
+                            <Plus className="w-4 h-4" />
+                          )}
+                        </button>
 
-                  {/* Bottom Content Left + Stacked Circular Actions Right (Exact match to Screenshot 5!) */}
-                  <div className="absolute inset-x-0 bottom-0 p-5 flex items-end justify-between gap-3">
-                    <div className="min-w-0 flex-1 space-y-1.5">
-                      <h1 className="text-2xl sm:text-3xl font-black uppercase tracking-wide text-white leading-tight drop-shadow-lg line-clamp-2">
-                        {activeHero.title}
-                      </h1>
-
-                      <p className="text-xs sm:text-sm font-medium text-white/85 truncate">
-                        {activeHero.year || '2026'} • 8 Languages •{' '}
-                        {(activeHero.genre || 'Drama').split(/[,/|]+/)[0].trim()}
-                      </p>
-
-                      <div className="flex items-center gap-1.5 pt-0.5 text-xs font-semibold text-white/95">
-                        <span className="w-5 h-5 rounded-md bg-gradient-to-br from-[#0e74ff] to-[#e11d74] flex items-center justify-center shrink-0">
-                          <Calendar className="w-3 h-3 text-white" />
-                        </span>
-                        <span>{activeHero.isTv ? 'New Episodes Daily' : 'Streaming in 4K UHD'}</span>
+                        <button
+                          type="button"
+                          onClick={(e) => {
+                            e.stopPropagation();
+                            onPlay(activeHero);
+                          }}
+                          className="w-12 h-12 rounded-full bg-white hover:bg-zinc-200 text-black flex items-center justify-center shadow-[0_8px_24px_rgba(0,0,0,0.65)] active:scale-90 transition"
+                          aria-label={`Play ${activeHero.title}`}
+                        >
+                          <Play className="w-5 h-5 fill-black text-black ml-0.5" />
+                        </button>
                       </div>
-                    </div>
+                    </>
+                  ) : (
+                    <>
+                      {/* Smooth bottom dark fade */}
+                      <div className="absolute inset-0 bg-gradient-to-t from-black via-black/40 to-transparent pointer-events-none" />
+                      <div className="absolute inset-x-0 bottom-0 h-[52%] bg-gradient-to-t from-[#08090d] via-black/75 to-transparent pointer-events-none" />
 
-                    {/* Right Stacked Floating Circles: (+) Watchlist & (▶) Play */}
-                    <div className="flex flex-col items-center gap-3 shrink-0">
-                      <button
-                        type="button"
-                        onClick={(e) => {
-                          e.stopPropagation();
-                          toggleSaveMovie(activeHero);
-                        }}
-                        className={`w-12 h-12 rounded-full border backdrop-blur-md flex items-center justify-center transition active:scale-90 ${
-                          savedIds.has(activeHero.id)
-                            ? 'bg-gradient-to-r from-[#0e74ff] to-[#e11d74] border-white/40 text-white'
-                            : 'bg-black/55 border-white/30 text-white hover:bg-black/75'
-                        }`}
-                        aria-label="Add to watchlist"
-                      >
-                        {savedIds.has(activeHero.id) ? (
-                          <Check className="w-5 h-5" />
-                        ) : (
-                          <Plus className="w-5 h-5" />
-                        )}
-                      </button>
+                      {/* Bottom Content Left + Stacked Circular Actions Right (Exact match to Screenshot 5!) */}
+                      <div className="absolute inset-x-0 bottom-0 p-5 flex items-end justify-between gap-3">
+                        <div className="min-w-0 flex-1 space-y-1.5">
+                          <h1 className="text-2xl sm:text-3xl font-black uppercase tracking-wide text-white leading-tight drop-shadow-lg line-clamp-2">
+                            {activeHero.title}
+                          </h1>
 
-                      <button
-                        type="button"
-                        onClick={(e) => {
-                          e.stopPropagation();
-                          onPlay(activeHero);
-                        }}
-                        className="w-12 h-12 rounded-full bg-white hover:bg-zinc-200 text-black flex items-center justify-center shadow-[0_8px_24px_rgba(0,0,0,0.6)] active:scale-90 transition"
-                        aria-label={`Play ${activeHero.title}`}
-                      >
-                        <Play className="w-5 h-5 fill-black text-black ml-0.5" />
-                      </button>
-                    </div>
-                  </div>
+                          <p className="text-xs sm:text-sm font-medium text-white/85 truncate">
+                            {activeHero.year || '2026'} • 8 Languages •{' '}
+                            {(activeHero.genre || 'Drama').split(/[,/|]+/)[0].trim()}
+                          </p>
+
+                          <div className="flex items-center gap-1.5 pt-0.5 text-xs font-semibold text-white/95">
+                            <span className="w-5 h-5 rounded-md bg-gradient-to-br from-[#0e74ff] to-[#e11d74] flex items-center justify-center shrink-0">
+                              <Calendar className="w-3 h-3 text-white" />
+                            </span>
+                            <span>{activeHero.isTv ? 'New Episodes Daily' : 'Streaming in 4K UHD'}</span>
+                          </div>
+                        </div>
+
+                        {/* Right Stacked Floating Circles: (+) Watchlist & (▶) Play */}
+                        <div className="flex flex-col items-center gap-3 shrink-0">
+                          <button
+                            type="button"
+                            onClick={(e) => {
+                              e.stopPropagation();
+                              toggleSaveMovie(activeHero);
+                            }}
+                            className={`w-12 h-12 rounded-full border backdrop-blur-md flex items-center justify-center transition active:scale-90 ${
+                              savedIds.has(activeHero.id)
+                                ? 'bg-gradient-to-r from-[#0e74ff] to-[#e11d74] border-white/40 text-white'
+                                : 'bg-black/55 border-white/30 text-white hover:bg-black/75'
+                            }`}
+                            aria-label="Add to watchlist"
+                          >
+                            {savedIds.has(activeHero.id) ? (
+                              <Check className="w-5 h-5" />
+                            ) : (
+                              <Plus className="w-5 h-5" />
+                            )}
+                          </button>
+
+                          <button
+                            type="button"
+                            onClick={(e) => {
+                              e.stopPropagation();
+                              onPlay(activeHero);
+                            }}
+                            className="w-12 h-12 rounded-full bg-white hover:bg-zinc-200 text-black flex items-center justify-center shadow-[0_8px_24px_rgba(0,0,0,0.6)] active:scale-90 transition"
+                            aria-label={`Play ${activeHero.title}`}
+                          >
+                            <Play className="w-5 h-5 fill-black text-black ml-0.5" />
+                          </button>
+                        </div>
+                      </div>
+                    </>
+                  )}
                 </div>
 
                 {/* Peeking Stacked Next Card on the Right (Exact match to Screenshot 5!) */}

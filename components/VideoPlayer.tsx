@@ -86,9 +86,13 @@ const VideoPlayer: React.FC<VideoPlayerProps> = ({
   const detectedIsSeries = isTvOrSeries(movie) || !!movie.isTv || !!movie.initialSeason;
   const [forceSeriesMode, setForceSeriesMode] = useState<boolean>(detectedIsSeries);
 
-  // Default to Ghuri Hindi/HD Direct (#1 Priority Server — has Hindi Dubbed & Dual Audio) unless explicitly opened from Plus.net.bd
+  // Default to Live Embed if liveStreamUrl is provided, else Ghuri Hindi/HD Direct (#1 Priority Server), else Plus.net.bd
   const [activeServerId, setActiveServerId] = useState<string>(
-    movie.directorySource === 'fs.plus.net.bd' ? 'fsplus-direct' : 'ghuri-direct'
+    movie.liveStreamUrl
+      ? 'live-stream-embed'
+      : movie.directorySource === 'fs.plus.net.bd'
+        ? 'fsplus-direct'
+        : 'ghuri-direct'
   );
   const [fixRefreshNonce, setFixRefreshNonce] = useState<number>(0);
 
@@ -507,8 +511,11 @@ const VideoPlayer: React.FC<VideoPlayerProps> = ({
   }, [baseServers, directoryMatch, directoryMatchStatus, isIndian, isSeries]);
 
   const servers = useMemo<StreamServer[]>(
-    () => [ghuriDirectServer, plusDirectServer, ...baseServers.filter((s) => s.id !== 'fsplus-direct' && s.id !== 'ghuri-direct')],
-    [ghuriDirectServer, plusDirectServer, baseServers]
+    () =>
+      movie.liveStreamUrl
+        ? baseServers
+        : [ghuriDirectServer, plusDirectServer, ...baseServers.filter((s) => s.id !== 'fsplus-direct' && s.id !== 'ghuri-direct')],
+    [movie.liveStreamUrl, ghuriDirectServer, plusDirectServer, baseServers]
   );
 
   const fallbackServer = useMemo<StreamServer>(
@@ -526,12 +533,16 @@ const VideoPlayer: React.FC<VideoPlayerProps> = ({
     setTimeout(() => setFailoverNotice(null), 5000);
   };
 
-  // Update playback tracking & prioritize Ghuri Hindi/HD Direct (#1) when movie, season or episode changes
+  // Update playback tracking & prioritize Live Embed or Ghuri Hindi/HD Direct (#1) when movie, season or episode changes
   useEffect(() => {
-    const defaultDirectId = movie.directorySource === 'fs.plus.net.bd' ? 'fsplus-direct' : 'ghuri-direct';
+    const defaultDirectId = movie.liveStreamUrl
+      ? 'live-stream-embed'
+      : movie.directorySource === 'fs.plus.net.bd'
+        ? 'fsplus-direct'
+        : 'ghuri-direct';
     if (lastMovieIdRef.current !== movie.id) {
       lastMovieIdRef.current = movie.id;
-      preferredDirectServerRef.current = true;
+      preferredDirectServerRef.current = !movie.liveStreamUrl;
       setActiveServerId(defaultDirectId);
       setManualDirQuery(movie.title || '');
       setManualDirResults([]);
@@ -539,7 +550,7 @@ const VideoPlayer: React.FC<VideoPlayerProps> = ({
       setManualGhuriQuery(movie.title || '');
       setManualGhuriResults([]);
       setShowManualGhuriSearch(false);
-    } else if (preferredDirectServerRef.current) {
+    } else if (preferredDirectServerRef.current || movie.liveStreamUrl) {
       setActiveServerId(defaultDirectId);
     }
 
@@ -550,7 +561,7 @@ const VideoPlayer: React.FC<VideoPlayerProps> = ({
       incrementMovieView(movie.id);
       saveContinueWatching(movie, 25, isSeries ? season : undefined, isSeries ? episode : undefined);
     }
-  }, [movie.id, season, episode, isSeries]);
+  }, [movie.id, movie.liveStreamUrl, season, episode, isSeries]);
 
   // Parallel Auto-Match: Priority #1 Ghuri Hindi/HD Direct (103.96.104.6) -> Priority #2 Plus Direct HD (fs.plus.net.bd) -> Embed Fallback
   useEffect(() => {
@@ -564,6 +575,17 @@ const VideoPlayer: React.FC<VideoPlayerProps> = ({
     setScrubPreviewTime(null);
     scrubTargetRef.current = null;
     pendingNativeSeekRef.current = null;
+
+    if (movie.liveStreamUrl) {
+      setGhuriMatchStatus('not-found');
+      ghuriStatusRef.current = 'not-found';
+      setDirectoryMatchStatus('not-found');
+      dirStatusRef.current = 'not-found';
+      return () => {
+        cancelled = true;
+      };
+    }
+
     setGhuriMatchStatus('checking');
     ghuriStatusRef.current = 'checking';
 
@@ -686,7 +708,7 @@ const VideoPlayer: React.FC<VideoPlayerProps> = ({
     return () => {
       cancelled = true;
     };
-  }, [movie.id, movie.title, movie.year, movie.directorySource, tmdbId, isSeries, isIndian, season, episode, fallbackServer]);
+  }, [movie.id, movie.title, movie.year, movie.directorySource, movie.liveStreamUrl, tmdbId, isSeries, isIndian, season, episode, fallbackServer]);
 
   // Track progress while watching
   useEffect(() => {
@@ -3318,7 +3340,7 @@ const VideoPlayer: React.FC<VideoPlayerProps> = ({
             loading="eager"
             referrerPolicy="origin"
             sandbox={
-              adShieldEnabled && activeServer.id !== 'trailer-stream'
+              adShieldEnabled && activeServer.id !== 'trailer-stream' && activeServer.id !== 'live-stream-embed'
                 ? 'allow-scripts allow-same-origin allow-forms allow-presentation allow-orientation-lock allow-pointer-lock'
                 : undefined
             }

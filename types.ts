@@ -47,6 +47,8 @@ export interface Movie {
   anist_ids?: number;
   subtitleUrl?: string;
   directorySource?: string;
+  isLive?: boolean;
+  liveStreamUrl?: string;
 }
 
 export interface UserUpload {

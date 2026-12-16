@@ -718,6 +718,23 @@ export function getMovieAnilistId(movie: Movie): number | null {
  * - Indian films: AutoEmbed Server (player.autoembed.co) prioritized as Server #1
  */
 export function getMovieStreamServers(movie: Movie, season: number = 1, episode: number = 1): StreamServer[] {
+  if (movie.liveStreamUrl && movie.liveStreamUrl.startsWith('http')) {
+    return [
+      {
+        id: 'live-stream-embed',
+        name: 'JioHotstar Live HD (Hindi)',
+        badge: 'LIVE • Hindi Stream',
+        url: movie.liveStreamUrl,
+        type: 'iframe',
+        quality: '1080p LIVE',
+        description: `Live broadcast stream for ${movie.title}`,
+        isHindi: true,
+        language: 'Hindi',
+        isTv: false,
+      },
+    ];
+  }
+
   const anilistId = getMovieAnilistId(movie);
   const tmdbId = getMovieTmdbId(movie);
   const imdbId = getMovieImdbId(movie);

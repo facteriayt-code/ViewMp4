@@ -101,6 +101,10 @@ export const PlatformMovieDetailsModal: React.FC<PlatformMovieDetailsModalProps>
       scrollContainerRef.current.scrollTop = 0;
     }
 
+    if (movie.isLive || movie.liveStreamUrl) {
+      return;
+    }
+
     let isMounted = true;
     fetchTmdbFullMovieDetails({ ...movie, isTv })
       .then((data) => {
@@ -113,7 +117,7 @@ export const PlatformMovieDetailsModal: React.FC<PlatformMovieDetailsModalProps>
     return () => {
       isMounted = false;
     };
-  }, [movie.id, isTv]);
+  }, [movie.id, movie.isLive, movie.liveStreamUrl, isTv]);
 
   // Normalized list of available seasons for TV series
   const seasonsList = useMemo(() => {
@@ -767,7 +771,7 @@ export const PlatformMovieDetailsModal: React.FC<PlatformMovieDetailsModalProps>
                     className="px-6 sm:px-8 py-2 sm:py-2.5 bg-gradient-to-r from-[#0063e5] to-[#0483ee] hover:from-[#0483ee] hover:to-[#0063e5] text-white font-black text-xs sm:text-sm rounded-lg flex items-center transition active:scale-95 shadow-xl shadow-blue-600/30"
                   >
                     <Play className="w-4 h-4 fill-white mr-1.5" />
-                    <span>{isTv ? `Watch S${selectedSeason} E1` : 'Watch Now'}</span>
+                    <span>{movie.isLive ? 'Watch Live Now' : isTv ? `Watch S${selectedSeason} E1` : 'Watch Now'}</span>
                   </button>
 
                   <button
@@ -805,11 +809,17 @@ export const PlatformMovieDetailsModal: React.FC<PlatformMovieDetailsModalProps>
 
             <div className="p-4 sm:p-6 space-y-6 bg-[#0f101e]">
               <div className="flex flex-wrap items-center gap-2.5 text-xs text-gray-300">
-                <span className="border border-white/30 px-1.5 py-0.5 rounded text-[10px] font-bold">{ratingText}</span>
+                <span className={`border px-1.5 py-0.5 rounded text-[10px] font-bold ${movie.isLive ? 'border-red-500/70 bg-red-600/20 text-red-300' : 'border-white/30'}`}>
+                  {ratingText}
+                </span>
                 <span>{releaseYear}</span>
-                <span>{isTv ? seasonLabelText : (details?.runtimeFormatted || '2h 18m')}</span>
-                <span className="border border-cyan-400/40 text-cyan-300 px-1.5 py-0.5 rounded text-[10px] font-bold">IMAX Enhanced</span>
-                <span className="border border-white/20 px-1.5 py-0.5 rounded text-[10px] font-bold">Dolby Vision</span>
+                <span>{movie.isLive ? 'Live Hindi Broadcast' : isTv ? seasonLabelText : (details?.runtimeFormatted || '2h 18m')}</span>
+                <span className="border border-cyan-400/40 text-cyan-300 px-1.5 py-0.5 rounded text-[10px] font-bold">
+                  {movie.isLive ? 'JioHotstar Live HD' : 'IMAX Enhanced'}
+                </span>
+                <span className="border border-white/20 px-1.5 py-0.5 rounded text-[10px] font-bold">
+                  {movie.isLive ? 'Hindi Audio' : 'Dolby Vision'}
+                </span>
               </div>
 
               <p className="text-gray-200 text-sm leading-relaxed max-w-3xl">
