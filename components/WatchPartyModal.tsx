@@ -172,7 +172,14 @@ export const WatchPartyModal: React.FC<WatchPartyModalProps> = ({
   const [showMovieSwitcher, setShowMovieSwitcher] = useState(false);
   const [switcherQuery, setSwitcherQuery] = useState('');
   const [iframeReloadNonce, setIframeReloadNonce] = useState(0);
-  const [adShieldEnabled, setAdShieldEnabled] = useState(true);
+  const [adShieldEnabled, setAdShieldEnabled] = useState<boolean>(() => {
+    try {
+      const saved = localStorage.getItem('geministream_server_ad_shield');
+      return saved === null ? true : saved === 'true';
+    } catch {
+      return true;
+    }
+  });
   const [roomNotice, setRoomNotice] = useState<string | null>(null);
 
   // Direct HD Servers state (Ghuri Hindi/HD Direct + Plus Direct HD)
@@ -1133,11 +1140,14 @@ export const WatchPartyModal: React.FC<WatchPartyModalProps> = ({
                 onClick={() => {
                   setAdShieldEnabled((prev) => {
                     const next = !prev;
+                    try {
+                      localStorage.setItem('geministream_server_ad_shield', String(next));
+                    } catch {}
                     showTempNotice(next ? 'Ad Shield enabled (popups blocked)' : 'Ad Shield off (compatibility mode)');
                     return next;
                   });
                 }}
-                className={`hidden md:flex h-9 px-2.5 rounded-lg border text-xs font-semibold items-center gap-1.5 transition whitespace-nowrap ${
+                className={`flex h-9 px-2.5 rounded-lg border text-xs font-semibold items-center gap-1.5 transition whitespace-nowrap ${
                   adShieldEnabled
                     ? 'bg-emerald-500/15 border-emerald-400/35 text-emerald-300'
                     : 'bg-white/[0.06] border-white/15 text-white/60 hover:text-white'
@@ -1145,7 +1155,7 @@ export const WatchPartyModal: React.FC<WatchPartyModalProps> = ({
                 title="Toggle Ad Shield (turn off only if a server refuses to play)"
               >
                 <ShieldCheck className="w-3.5 h-3.5" />
-                <span className="hidden xl:inline">{adShieldEnabled ? 'Ad Shield' : 'Open Mode'}</span>
+                <span className="hidden sm:inline">{adShieldEnabled ? 'Ad Shield' : 'Shield Off'}</span>
               </button>
             )}
 

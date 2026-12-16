@@ -1741,12 +1741,16 @@ const VideoPlayer: React.FC<VideoPlayerProps> = ({
                     } catch {
                       // ignore
                     }
+                    setFailoverNotice(
+                      next ? 'Ad Shield ON — Popups & redirects blocked' : 'Ad Shield OFF — Compatibility mode'
+                    );
+                    setTimeout(() => setFailoverNotice(null), 2800);
                     return next;
                   });
                   setIframeKey((k) => k + 1);
                   setIsLoading(true);
                 }}
-                className={`min-h-[40px] px-3 py-1.5 rounded-lg backdrop-blur-md border text-xs font-medium transition flex items-center gap-1.5 whitespace-nowrap shrink-0 ${
+                className={`min-h-[40px] px-2.5 sm:px-3 py-1.5 rounded-lg backdrop-blur-md border text-xs font-medium transition flex items-center gap-1.5 whitespace-nowrap shrink-0 ${
                   adShieldEnabled
                     ? 'bg-emerald-500/20 hover:bg-emerald-500/30 border-emerald-400/35 text-emerald-200'
                     : 'bg-black/65 hover:bg-white/15 border-white/10 text-white/75'
@@ -1758,7 +1762,7 @@ const VideoPlayer: React.FC<VideoPlayerProps> = ({
                 }
               >
                 <ShieldCheck className={`w-4 h-4 shrink-0 ${adShieldEnabled ? 'text-emerald-400' : 'text-white/60'}`} />
-                <span className="hidden sm:inline">{adShieldEnabled ? 'Ad Shield On' : 'Ad Shield Off'}</span>
+                <span>{adShieldEnabled ? 'Ad Shield' : 'Shield Off'}</span>
               </button>
 
               <button
@@ -3340,7 +3344,7 @@ const VideoPlayer: React.FC<VideoPlayerProps> = ({
             loading="eager"
             referrerPolicy="origin"
             sandbox={
-              adShieldEnabled && activeServer.id !== 'trailer-stream' && activeServer.id !== 'live-stream-embed'
+              adShieldEnabled && activeServer.id !== 'trailer-stream'
                 ? 'allow-scripts allow-same-origin allow-forms allow-presentation allow-orientation-lock allow-pointer-lock'
                 : undefined
             }

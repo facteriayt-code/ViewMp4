@@ -117,6 +117,14 @@ const Navbar: React.FC<NavbarProps> = ({
   const [showDropdown, setShowDropdown] = useState(false);
   const [showHubsDropdown, setShowHubsDropdown] = useState(false);
   const [isSearchOverlayOpen, setIsSearchOverlayOpen] = useState(false);
+  const [adShieldEnabled, setAdShieldEnabled] = useState<boolean>(() => {
+    try {
+      const saved = localStorage.getItem('geministream_server_ad_shield');
+      return saved === null ? true : saved === 'true';
+    } catch {
+      return true;
+    }
+  });
 
   // Enhanced Spotlight Search state
   const [mediaFilter, setMediaFilter] = useState<'all' | 'movie' | 'tv'>('all');
@@ -707,6 +715,28 @@ const Navbar: React.FC<NavbarProps> = ({
                 >
                   <Plus className="w-3.5 h-3.5" />
                   <span>Import / Upload Title</span>
+                </button>
+
+                <button
+                  type="button"
+                  onClick={() => {
+                    setAdShieldEnabled((prev) => {
+                      const next = !prev;
+                      try {
+                        localStorage.setItem('geministream_server_ad_shield', String(next));
+                      } catch {}
+                      return next;
+                    });
+                  }}
+                  className="w-full text-left px-3 py-2 rounded-xl text-xs text-white/85 hover:text-white hover:bg-white/10 transition flex items-center justify-between"
+                >
+                  <span className="flex items-center gap-2">
+                    <ShieldCheck className={`w-3.5 h-3.5 ${adShieldEnabled ? 'text-emerald-400' : 'text-white/50'}`} />
+                    <span>Ad Shield</span>
+                  </span>
+                  <span className={`text-[11px] font-bold ${adShieldEnabled ? 'text-emerald-400' : 'text-white/45'}`}>
+                    {adShieldEnabled ? 'ON' : 'OFF'}
+                  </span>
                 </button>
 
                 {onAdBlockClick && (
