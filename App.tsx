@@ -28,7 +28,7 @@ import { getContinueWatchingList, removeContinueWatching, subscribeToContinueWat
 import { PlatformId } from './services/platformCatalog.ts';
 import { AdGuardDnsModal } from './components/AdGuardDnsModal.tsx';
 import { getPlatformTop10, initTop10AutoRefresh, getInitialPlatformTop10, syncPlatformTop10 } from './services/top10Service.ts';
-import { getCachedIndianBlockbusters, fetchIndianBlockbusters } from './services/indianMoviesService.ts';
+import { getCachedIndianBlockbusters, fetchIndianBlockbusters, RAMAYANA_FEATURED } from './services/indianMoviesService.ts';
 import { BingrNavigation, BingrNavTab } from './components/BingrNavigation.tsx';
 import { RandomMovieSelectorModal } from './components/RandomMovieSelectorModal.tsx';
 import { PersonalizedRecommendationsModal } from './components/PersonalizedRecommendationsModal.tsx';
@@ -551,7 +551,7 @@ const App: React.FC = () => {
   const rows = useMemo(() => {
     // Exclude community uploads from homepage recommendation rows per user specification
     const officialMovies = filteredMovies.filter(m => !m.isUserUploaded);
-    const playableMovies = officialMovies.filter(m => m.year && m.year <= 2024);
+    const playableMovies = officialMovies.filter(m => (m.year && m.year <= 2024) || m.id === RAMAYANA_FEATURED.id);
     const pool = playableMovies.length > 0 ? playableMovies : officialMovies;
     const tvShows = pool.filter(m => m.isTv || /tv|series/i.test(m.genre || ''));
     const moviesOnly = pool.filter(m => !m.isTv && !/tv|series/i.test(m.genre || ''));
@@ -612,10 +612,14 @@ const App: React.FC = () => {
 
   // Featured Hero movie and spotlight carousel playlist (5 items matching horizontal dash indicator)
   const featuredSpotlightMovies = useMemo(() => {
-    if (tmdbSpotlightMovies && tmdbSpotlightMovies.length > 0) {
-      return tmdbSpotlightMovies.slice(0, 5);
-    }
-    return movies.filter(m => !m.isUserUploaded && (m.backdrop || m.thumbnail)).slice(0, 5);
+    const baseSpotlight =
+      tmdbSpotlightMovies && tmdbSpotlightMovies.length > 0
+        ? tmdbSpotlightMovies
+        : movies.filter(m => !m.isUserUploaded && (m.backdrop || m.thumbnail));
+    return [
+      RAMAYANA_FEATURED,
+      ...baseSpotlight.filter(m => m.id !== RAMAYANA_FEATURED.id)
+    ].slice(0, 5);
   }, [tmdbSpotlightMovies, movies]);
 
   const heroMovie = useMemo(() => {

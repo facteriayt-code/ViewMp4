@@ -4,6 +4,7 @@ import curatedMoviesData from './curated_movies.json';
 import curatedTvShowsData from './curated_tv_shows.json';
 import verifiedPlatformMoviesData from './verified_platform_movies.json';
 import curatedAnimeData from './curated_anime.json';
+import { RAMAYANA_FEATURED } from './services/indianMoviesService.ts';
 
 const rawCatalog = tmdbCatalogData as Movie[];
 const curatedMovies = curatedMoviesData as Movie[];
@@ -19,6 +20,11 @@ const isJunkOrUnstreamable = (title: string = ''): boolean => {
 const seenIds = new Set<string>();
 const seenTitles = new Set<string>();
 const combinedMovies: Movie[] = [];
+
+// 0. Featured Main Site & JioHotstar spotlight entry (Ramayana)
+seenIds.add(RAMAYANA_FEATURED.id);
+seenTitles.add(RAMAYANA_FEATURED.title.toLowerCase().trim());
+combinedMovies.push(RAMAYANA_FEATURED);
 
 // 1. Add verified anime series with official AniList IDs (Goblin Slayer, Attack on Titan, Jujutsu Kaisen, etc.)
 for (const a of curatedAnime) {

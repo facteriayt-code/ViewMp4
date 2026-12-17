@@ -36,7 +36,8 @@ import {
 } from './PlatformLogos.tsx';
 import {
   CURATED_INDIAN_BLOCKBUSTERS,
-  getCachedIndianBlockbusters
+  getCachedIndianBlockbusters,
+  RAMAYANA_FEATURED
 } from '../services/indianMoviesService.ts';
 import {
   getPlatformTop10,
@@ -321,14 +322,22 @@ export const JioHotstarReplica: React.FC<JioHotstarReplicaProps> = ({
   }, [jioBasePool, topMode, contentFilter]);
 
   const heroCards = useMemo(() => {
-    const rest = filteredPool.filter((m) => m.thumbnail || m.poster).slice(0, 5);
-    if (contentFilter === 'Movies' || contentFilter === 'TV') {
+    const rest = filteredPool
+      .filter((m) => (m.thumbnail || m.poster) && m.id !== RAMAYANA_FEATURED.id)
+      .slice(0, 5);
+    if (contentFilter === 'TV') {
       return rest;
     }
-    return [IPL_AUCTION_FEATURED, ...rest];
+    if (contentFilter === 'Sports') {
+      return [IPL_AUCTION_FEATURED, ...rest];
+    }
+    if (contentFilter === 'Movies') {
+      return [RAMAYANA_FEATURED, ...rest];
+    }
+    return [RAMAYANA_FEATURED, IPL_AUCTION_FEATURED, ...rest];
   }, [filteredPool, contentFilter]);
 
-  const activeHero = heroCards[heroIndex % Math.max(1, heroCards.length)] || IPL_AUCTION_FEATURED;
+  const activeHero = heroCards[heroIndex % Math.max(1, heroCards.length)] || RAMAYANA_FEATURED;
   const nextHero = heroCards[(heroIndex + 1) % Math.max(1, heroCards.length)];
 
   const newOnJioHotstar = useMemo(() => {
@@ -571,13 +580,15 @@ export const JioHotstarReplica: React.FC<JioHotstarReplicaProps> = ({
                     loading="eager"
                     fetchPriority="high"
                     className={`w-full h-full object-cover ${
-                      activeHero.id === IPL_AUCTION_FEATURED.id ? 'object-center' : 'object-top'
+                      activeHero.id === IPL_AUCTION_FEATURED.id || activeHero.id === RAMAYANA_FEATURED.id
+                        ? 'object-center'
+                        : 'object-top'
                     } group-hover:scale-[1.03] transition-transform duration-500`}
                   />
 
-                  {activeHero.id === IPL_AUCTION_FEATURED.id ? (
+                  {activeHero.id === IPL_AUCTION_FEATURED.id || activeHero.id === RAMAYANA_FEATURED.id ? (
                     <>
-                      {/* Subtle bottom edge vignette only so poster artwork, LIVE 5Cr Views badge, and TATA IPL 2027 branding stay crisp */}
+                      {/* Subtle bottom edge vignette only so custom poster artwork & branding stay crisp */}
                       <div className="absolute inset-x-0 bottom-0 h-24 bg-gradient-to-t from-black/65 via-black/20 to-transparent pointer-events-none" />
                       <div className="absolute bottom-3.5 right-3.5 sm:bottom-4 sm:right-4 flex flex-col items-center gap-2.5 z-10">
                         <button

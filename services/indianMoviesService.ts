@@ -4,7 +4,29 @@ const INDIAN_CACHE_KEY = 'geministream_indian_blockbusters_v1';
 const INDIAN_CACHE_TTL_MS = 6 * 60 * 60 * 1000; // 6 hours
 
 // Curated Indian Cinema: Pan-India Blockbusters, Big-Scale Epics & Critically Acclaimed Masterpieces
+export const RAMAYANA_FEATURED: Movie = {
+  id: 'ramayana-2026',
+  title: 'Ramayana',
+  description:
+    "An ancient epic follows a young prince and princess whose marriage and subsequent exile mark the beginning of a legendary journey. Directed by Nitesh Tiwari and produced by Namit Malhotra.",
+  thumbnail: '/assets/ramayana-poster.jpg',
+  poster: '/assets/ramayana-poster.jpg',
+  backdrop: '/assets/ramayana-poster.jpg',
+  genre: 'Mythology / Action',
+  year: 2026,
+  rating: 'Extended Version',
+  views: 18500000,
+  userRating: 7.4,
+  criticScore: 74,
+  tmdbId: 656908,
+  watchmodeId: 656908,
+  imdbId: 'tt27988879',
+  isTv: false,
+  isUserUploaded: false,
+};
+
 export const CURATED_INDIAN_BLOCKBUSTERS: Movie[] = [
+  RAMAYANA_FEATURED,
   {
     "id": "tmdb_579974",
     "title": "RRR",

@@ -86,13 +86,18 @@ const VideoPlayer: React.FC<VideoPlayerProps> = ({
   const detectedIsSeries = isTvOrSeries(movie) || !!movie.isTv || !!movie.initialSeason;
   const [forceSeriesMode, setForceSeriesMode] = useState<boolean>(detectedIsSeries);
 
-  // Default to Live Embed if liveStreamUrl is provided, else Ghuri Hindi/HD Direct (#1 Priority Server), else Plus.net.bd
+  const isRamayanaPriority =
+    movie.id === 'ramayana-2026' || getMovieTmdbId(movie) === 656908;
+
+  // Default to Live Embed if liveStreamUrl is provided, Vidy for Ramayana only, else Ghuri Hindi/HD Direct (#1 Priority Server), else Plus.net.bd
   const [activeServerId, setActiveServerId] = useState<string>(
     movie.liveStreamUrl
       ? 'live-stream-embed'
-      : movie.directorySource === 'fs.plus.net.bd'
-        ? 'fsplus-direct'
-        : 'ghuri-direct'
+      : isRamayanaPriority
+        ? 'vidy-primary'
+        : movie.directorySource === 'fs.plus.net.bd'
+          ? 'fsplus-direct'
+          : 'ghuri-direct'
   );
   const [fixRefreshNonce, setFixRefreshNonce] = useState<number>(0);
 
@@ -214,8 +219,8 @@ const VideoPlayer: React.FC<VideoPlayerProps> = ({
   const [showMkvBanner, setShowMkvBanner] = useState<boolean>(true);
   const [copiedDirectLink, setCopiedDirectLink] = useState<boolean>(false);
   const audioCheckDoneRef = useRef<boolean>(false);
-  // Prioritize Direct HD servers (Ghuri #1 -> Plus Direct #2) unless user manually picks another server
-  const preferredDirectServerRef = useRef<boolean>(true);
+  // Prioritize Direct HD servers (Ghuri #1 -> Plus Direct #2) unless playing Ramayana (Vidy #1) or user manually picks another server
+  const preferredDirectServerRef = useRef<boolean>(!movie.liveStreamUrl && !isRamayanaPriority);
 
   // Manual Plus.net.bd search inside Server Picker (fallback when auto-match misses an alternate spelling)
   const [showManualDirSearch, setShowManualDirSearch] = useState<boolean>(false);
@@ -514,8 +519,17 @@ const VideoPlayer: React.FC<VideoPlayerProps> = ({
     () =>
       movie.liveStreamUrl
         ? baseServers
-        : [ghuriDirectServer, plusDirectServer, ...baseServers.filter((s) => s.id !== 'fsplus-direct' && s.id !== 'ghuri-direct')],
-    [movie.liveStreamUrl, ghuriDirectServer, plusDirectServer, baseServers]
+        : isRamayanaPriority
+          ? [
+              ...baseServers.filter((s) => s.id === 'vidy-primary'),
+              ghuriDirectServer,
+              plusDirectServer,
+              ...baseServers.filter(
+                (s) => s.id !== 'vidy-primary' && s.id !== 'fsplus-direct' && s.id !== 'ghuri-direct'
+              )
+            ]
+          : [ghuriDirectServer, plusDirectServer, ...baseServers.filter((s) => s.id !== 'fsplus-direct' && s.id !== 'ghuri-direct')],
+    [movie.liveStreamUrl, isRamayanaPriority, ghuriDirectServer, plusDirectServer, baseServers]
   );
 
   const fallbackServer = useMemo<StreamServer>(
@@ -533,16 +547,18 @@ const VideoPlayer: React.FC<VideoPlayerProps> = ({
     setTimeout(() => setFailoverNotice(null), 5000);
   };
 
-  // Update playback tracking & prioritize Live Embed or Ghuri Hindi/HD Direct (#1) when movie, season or episode changes
+  // Update playback tracking & prioritize Live Embed, Vidy (Ramayana only), or Ghuri Hindi/HD Direct (#1) when movie, season or episode changes
   useEffect(() => {
     const defaultDirectId = movie.liveStreamUrl
       ? 'live-stream-embed'
-      : movie.directorySource === 'fs.plus.net.bd'
-        ? 'fsplus-direct'
-        : 'ghuri-direct';
+      : isRamayanaPriority
+        ? 'vidy-primary'
+        : movie.directorySource === 'fs.plus.net.bd'
+          ? 'fsplus-direct'
+          : 'ghuri-direct';
     if (lastMovieIdRef.current !== movie.id) {
       lastMovieIdRef.current = movie.id;
-      preferredDirectServerRef.current = !movie.liveStreamUrl;
+      preferredDirectServerRef.current = !movie.liveStreamUrl && !isRamayanaPriority;
       setActiveServerId(defaultDirectId);
       setManualDirQuery(movie.title || '');
       setManualDirResults([]);
@@ -561,7 +577,7 @@ const VideoPlayer: React.FC<VideoPlayerProps> = ({
       incrementMovieView(movie.id);
       saveContinueWatching(movie, 25, isSeries ? season : undefined, isSeries ? episode : undefined);
     }
-  }, [movie.id, movie.liveStreamUrl, season, episode, isSeries]);
+  }, [movie.id, movie.liveStreamUrl, isRamayanaPriority, season, episode, isSeries]);
 
   // Parallel Auto-Match: Priority #1 Ghuri Hindi/HD Direct (103.96.104.6) -> Priority #2 Plus Direct HD (fs.plus.net.bd) -> Embed Fallback
   useEffect(() => {
@@ -3349,7 +3365,11 @@ const VideoPlayer: React.FC<VideoPlayerProps> = ({
                 : undefined
             }
             allowFullScreen={true}
-            allow="accelerometer *; autoplay *; clipboard-write *; encrypted-media *; gyroscope *; picture-in-picture *; web-share *; fullscreen *"
+            allow={
+              activeServer.id === 'vidy-primary'
+                ? 'encrypted-media; autoplay *; fullscreen *'
+                : 'accelerometer *; autoplay *; clipboard-write *; encrypted-media *; gyroscope *; picture-in-picture *; web-share *; fullscreen *'
+            }
             {...({
               webkitallowfullscreen: "true",
               mozallowfullscreen: "true"

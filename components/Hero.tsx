@@ -97,7 +97,11 @@ const Hero: React.FC<HeroProps> = ({ movie, featuredMovies, onInfoClick, onPlay 
           loading="eager"
           decoding="async"
           fetchPriority="high"
-          className="w-full h-full object-cover object-center sm:object-[center_22%] brightness-[0.68] transition-opacity duration-500 animate-in fade-in"
+          className={`w-full h-full object-cover ${
+            activeMovie.id === 'ramayana-2026'
+              ? 'object-[center_18%] sm:object-[center_20%]'
+              : 'object-center sm:object-[center_22%]'
+          } brightness-[0.68] transition-opacity duration-500 animate-in fade-in`}
           onError={(e) => {
             const fallback = activeMovie.thumbnail || activeMovie.poster;
             if (fallback && e.currentTarget.src !== fallback) {

@@ -750,7 +750,9 @@ export const PlatformMovieDetailsModal: React.FC<PlatformMovieDetailsModalProps>
               <img
                 src={movie.backdrop || movie.thumbnail || movie.poster || "https://images.unsplash.com/photo-1489599849927-2ee91cede3ba?q=80&w=1400&auto=format&fit=crop"}
                 alt={movie.title}
-                className="w-full h-full object-cover object-center"
+                className={`w-full h-full object-cover ${
+                  movie.id === 'ramayana-2026' ? 'object-[center_22%]' : 'object-center'
+                }`}
               />
               <div className="absolute inset-0 bg-gradient-to-t from-[#0f101e] via-[#0f101e]/50 to-transparent" />
               <div className="absolute inset-0 bg-gradient-to-r from-[#0f101e]/90 via-transparent to-transparent" />

@@ -619,7 +619,8 @@ export function isIndianContent(movie: Movie): boolean {
     'chennai express', 'om shanti om', 'dilwale dulhania le jayenge', 'drishyam', 'drishyam 2',
     'kantara', 'vikram', 'jailer', 'chhaava', 'devara', 'devara part 1', 'leo', 'master',
     'tiger 3', 'tiger zinda hai', 'ek tha tiger', 'fighter', 'bhool bhulaiyaa 2',
-    'bhool bhulaiyaa 3', 'singham', 'singham again', 'gadar 2', 'sooryavanshi', 'simmba'
+    'bhool bhulaiyaa 3', 'singham', 'singham again', 'gadar 2', 'sooryavanshi', 'simmba',
+    'ramayana', 'ramayana rise of a legend'
   ]);
 
   if (EXACT_INDIAN_TITLES.has(cleanTitle)) {
@@ -653,6 +654,7 @@ export function isIndianContent(movie: Movie): boolean {
     872906, // Jawan
     864692, // Pathaan
     360814, // Dangal
+    656908, // Ramayana: Rise of a Legend
     20453,  // 3 Idiots
     12259,  // Sholay
     19666,  // Lagaan
@@ -915,16 +917,63 @@ export function getMovieStreamServers(movie: Movie, season: number = 1, episode:
     isTv: isSeries
   };
 
+  // Vidy Embed Server (https://vidy.st)
+  // - Movie: https://vidy.st/movie/{tmdbId}?color=DC2626
+  // - TV Show: https://vidy.st/tv/{tmdbId}/{season}/{episode}?color=DC2626
+  // - Anime: https://vidy.st/anime/{anilistId}/{episode}?color=DC2626
+  const safeSeason = season || 1;
+  const safeEpisode = episode || 1;
+  const vidyId = tmdbId || imdbId;
+  const vidyUrl = anilistId
+    ? `https://vidy.st/anime/${anilistId}/${safeEpisode}?color=DC2626`
+    : isSeries
+      ? `https://vidy.st/tv/${vidyId}/${safeSeason}/${safeEpisode}?color=DC2626`
+      : `https://vidy.st/movie/${vidyId}?color=DC2626`;
+
+  const isRamayana = movie.id === 'ramayana-2026' || tmdbId === 656908;
+
+  const vidyServer: StreamServer = {
+    id: 'vidy-primary',
+    name: 'Vidy 4K',
+    badge: isRamayana ? 'Priority #1 • Vidy' : 'Fast HD',
+    url: vidyUrl,
+    type: 'iframe',
+    quality: '1080p / 4K',
+    description: anilistId
+      ? `Vidy Anime Player — AniList ID (${anilistId}) Ep ${safeEpisode}`
+      : isSeries
+        ? `Vidy Server (Season ${safeSeason} Episode ${safeEpisode}) — Fast direct embed`
+        : 'Vidy 4K — Fast embed player with encrypted-media, autoplay & fullscreen support',
+    isHindi: isRamayana || isIndian,
+    language: isRamayana || isIndian ? 'Hindi' : 'Multi',
+    isTv: isSeries,
+    isAnime: Boolean(anilistId)
+  };
+
   // Stream Servers Priority Order:
-  // - Anime with AniList ID: Filmu Anime & StreamRip Anime first, followed by ThugTV
-  // - Indian content: ThugTV 4K, AutoEmbed VIP, Filmu Hindi 4K, StreamRip 4K
-  // - General/International: ThugTV 4K prioritized as Server #1
+  // - Ramayana only: Vidy 4K prioritized as Server #1
+  // - Anime with AniList ID: Filmu Anime & StreamRip Anime first, followed by ThugTV & Vidy
+  // - Indian content: ThugTV 4K, AutoEmbed VIP, Filmu Hindi 4K, StreamRip 4K, Vidy 4K
+  // - General/International: ThugTV 4K prioritized as Server #1, Vidy 4K available in list
   let orderedServers: StreamServer[] = [];
-  if (anilistId) {
+  if (isRamayana) {
+    orderedServers = [
+      vidyServer,
+      thugtvServer,
+      autoembedServer,
+      autoembedDirectServer,
+      filmuServer,
+      streamripServer,
+      vidrockServer,
+      streamApiServer,
+      codespectersServer
+    ];
+  } else if (anilistId) {
     orderedServers = [
       filmuServer,
       streamripServer,
       thugtvServer,
+      vidyServer,
       autoembedServer,
       autoembedDirectServer,
       vidrockServer,
@@ -938,6 +987,7 @@ export function getMovieStreamServers(movie: Movie, season: number = 1, episode:
       autoembedDirectServer,
       filmuServer,
       streamripServer,
+      vidyServer,
       vidrockServer,
       streamApiServer,
       codespectersServer
@@ -947,6 +997,7 @@ export function getMovieStreamServers(movie: Movie, season: number = 1, episode:
       thugtvServer,
       filmuServer,
       streamripServer,
+      vidyServer,
       autoembedServer,
       autoembedDirectServer,
       vidrockServer,
