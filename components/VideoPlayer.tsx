@@ -441,7 +441,11 @@ const VideoPlayer: React.FC<VideoPlayerProps> = ({
   const plusDirectServer = useMemo<StreamServer>(() => {
     const existingDirect = baseServers.find((s) => s.id === 'fsplus-direct');
     if (existingDirect) {
-      return { ...existingDirect, isDirectDirectory: true };
+      return {
+        ...existingDirect,
+        isDirectDirectory: true,
+        canTranscodeMkv: existingDirect.canTranscodeMkv ?? hostCanTranscodeMkv,
+      };
     }
 
     if (directoryMatch?.found && directoryMatch.video?.directUrl) {
@@ -895,12 +899,13 @@ const VideoPlayer: React.FC<VideoPlayerProps> = ({
     return null;
   };
 
-  // Match a native pre-encoded Plus Direct HD alternate file if the folder has one (zero transcode CPU!)
-  const matchedPlusAlternate = useMemo(() => {
-    if (activeServer.id !== 'fsplus-direct' || directQuality === 'auto') return null;
+  const canServerTranscode = Boolean(activeServer.canTranscodeMkv || hostCanTranscodeMkv);
+
+  const findPlusAlternateForQuality = (q: DirectStreamQuality) => {
+    if (q === 'auto') return null;
     const alts = directoryMatch?.alternates || [];
     if (alts.length === 0) return null;
-    const targetQ = directQuality.toLowerCase();
+    const targetQ = q.toLowerCase();
     return (
       alts.find(
         (item) =>
@@ -910,31 +915,52 @@ const VideoPlayer: React.FC<VideoPlayerProps> = ({
           ((item.quality || '').toLowerCase() === targetQ || item.name.toLowerCase().includes(targetQ))
       ) || null
     );
+  };
+
+  // Match a native pre-encoded Plus Direct HD alternate file if the folder has one (zero transcode CPU!)
+  const matchedPlusAlternate = useMemo(() => {
+    if (activeServer.id !== 'fsplus-direct' || directQuality === 'auto') return null;
+    return findPlusAlternateForQuality(directQuality);
   }, [activeServer.id, directQuality, directoryMatch]);
 
-  const canScaleDirectQuality = useMemo(() => {
+  const availableDirectQualities = useMemo(() => {
     if (activeServer.id === 'ghuri-direct') {
-      return Boolean(activeServer.ghuriVideoPath);
+      if (!activeServer.ghuriVideoPath || !canServerTranscode) return [];
+      return DIRECT_QUALITY_OPTIONS;
     }
     if (activeServer.id === 'fsplus-direct') {
-      return Boolean(getPlusDirectoryHref(activeServer));
+      const dirHref = getPlusDirectoryHref(activeServer);
+      if (dirHref && canServerTranscode) {
+        return DIRECT_QUALITY_OPTIONS;
+      }
+      const nativeOptions = DIRECT_QUALITY_OPTIONS.filter(
+        (opt) => opt.id === 'auto' || Boolean(findPlusAlternateForQuality(opt.id))
+      );
+      return nativeOptions.length > 1 ? nativeOptions : [];
     }
-    return false;
-  }, [activeServer]);
+    return [];
+  }, [activeServer, canServerTranscode, directoryMatch]);
+
+  const canScaleDirectQuality = availableDirectQualities.length > 1;
+  const canShowDirectDownload = Boolean(
+    (activeServer.id === 'ghuri-direct' && activeServer.ghuriVideoPath) ||
+      (activeServer.id === 'fsplus-direct' &&
+        (getPlusDirectoryHref(activeServer) || activeServer.rawDirectUrl || activeServer.url))
+  );
 
   const resolvedVideoUrl = useMemo(() => {
     if (activeServer.type !== 'video') return null;
     if (activeServer.id === 'streamapi-hls') return hlsStreamUrl;
     if (activeServer.id === 'ghuri-direct') {
       if (!activeServer.ghuriVideoPath) return null;
-      const needQualityTranscode = directQuality !== 'auto';
-      if ((ghuriUseRemux && activeServer.canTranscodeMkv) || needQualityTranscode) {
+      const needQualityTranscode = directQuality !== 'auto' && canServerTranscode;
+      if ((ghuriUseRemux && canServerTranscode) || needQualityTranscode) {
         return getGhuriStreamUrl(activeServer.ghuriVideoPath, {
           transcode: true,
           audioTrack: ghuriAudioTrack,
           startSec: remuxSeekOffset,
           transcodeVideo: ghuriForceVideoTranscode,
-          quality: directQuality,
+          quality: needQualityTranscode ? directQuality : 'auto',
         });
       }
       return getGhuriStreamUrl(activeServer.ghuriVideoPath);
@@ -944,9 +970,14 @@ const VideoPlayer: React.FC<VideoPlayerProps> = ({
         return matchedPlusAlternate.directUrl;
       }
       const dirHref = getPlusDirectoryHref(activeServer);
-      const needQualityTranscode = directQuality !== 'auto';
-      if (dirHref && ((useChromeMkvFix && activeServer.canTranscodeMkv) || needQualityTranscode)) {
-        return getChromeMkvStreamUrl(dirHref, remuxSeekOffset, forceVideoTranscode, directQuality);
+      const needQualityTranscode = directQuality !== 'auto' && canServerTranscode;
+      if (dirHref && ((useChromeMkvFix && canServerTranscode) || needQualityTranscode)) {
+        return getChromeMkvStreamUrl(
+          dirHref,
+          remuxSeekOffset,
+          forceVideoTranscode,
+          needQualityTranscode ? directQuality : 'auto'
+        );
       }
       return activeServer.rawDirectUrl || activeServer.url || null;
     }
@@ -962,6 +993,7 @@ const VideoPlayer: React.FC<VideoPlayerProps> = ({
     remuxSeekOffset,
     directQuality,
     matchedPlusAlternate,
+    canServerTranscode,
   ]);
 
   const getDirectDownloadHref = (quality: DirectStreamQuality): string | null => {
@@ -972,17 +1004,26 @@ const VideoPlayer: React.FC<VideoPlayerProps> = ({
       episode,
     });
     if (activeServer.id === 'ghuri-direct' && activeServer.ghuriVideoPath) {
+      if (quality !== 'auto' && !canServerTranscode) return null;
       return getGhuriStreamUrl(activeServer.ghuriVideoPath, {
         download: true,
-        quality,
+        quality: canServerTranscode ? quality : 'auto',
         audioTrack: ghuriAudioTrack,
         filename,
       });
     }
     if (activeServer.id === 'fsplus-direct') {
+      if (quality !== 'auto') {
+        const alt = findPlusAlternateForQuality(quality);
+        if (alt?.directUrl) return alt.directUrl;
+        if (!canServerTranscode) return null;
+      }
       const dirHref = getPlusDirectoryHref(activeServer);
       if (dirHref) {
-        return getDirectoryDownloadUrl(dirHref, { quality, filename });
+        return getDirectoryDownloadUrl(dirHref, { quality: canServerTranscode ? quality : 'auto', filename });
+      }
+      if (quality === 'auto') {
+        return activeServer.rawDirectUrl || activeServer.url || null;
       }
     }
     return null;
@@ -1062,7 +1103,7 @@ const VideoPlayer: React.FC<VideoPlayerProps> = ({
         video.src = url;
         setIsLoading(false);
       }
-    } else {
+    } else if (video.getAttribute('src') !== url) {
       video.src = url;
     }
   }, [resolvedVideoUrl, activeServer.type, activeServer.id, iframeKey]);
@@ -1349,10 +1390,12 @@ const VideoPlayer: React.FC<VideoPlayerProps> = ({
 
   const isLiveRemuxMode =
     (activeServer.id === 'ghuri-direct' &&
-      ((ghuriUseRemux && Boolean(activeServer.canTranscodeMkv)) || directQuality !== 'auto')) ||
+      canServerTranscode &&
+      (ghuriUseRemux || directQuality !== 'auto')) ||
     (activeServer.id === 'fsplus-direct' &&
       !matchedPlusAlternate &&
-      ((useChromeMkvFix && Boolean(activeServer.canTranscodeMkv)) || directQuality !== 'auto'));
+      canServerTranscode &&
+      (useChromeMkvFix || directQuality !== 'auto'));
 
   const handleSelectDirectQuality = (nextQuality: DirectStreamQuality) => {
     if (nextQuality === directQuality) {
@@ -1360,11 +1403,23 @@ const VideoPlayer: React.FC<VideoPlayerProps> = ({
       setShowSettingsMenu(false);
       return;
     }
+    const nextMatchedAlternate =
+      activeServer.id === 'fsplus-direct' ? findPlusAlternateForQuality(nextQuality) : null;
+    if (nextQuality !== 'auto' && !canServerTranscode && !nextMatchedAlternate) {
+      setShowQualityMenu(false);
+      setShowSettingsMenu(false);
+      setFailoverNotice('Quality scaling requires FFmpeg server — playing Original HD');
+      setTimeout(() => setFailoverNotice(null), 3200);
+      return;
+    }
+
     const resumeAt = Math.floor(displayCurrentTime);
     const willUseLiveRemux =
-      nextQuality !== 'auto' ||
-      (activeServer.id === 'ghuri-direct' && ghuriUseRemux && Boolean(activeServer.canTranscodeMkv)) ||
-      (activeServer.id === 'fsplus-direct' && useChromeMkvFix && Boolean(activeServer.canTranscodeMkv));
+      !nextMatchedAlternate &&
+      canServerTranscode &&
+      (nextQuality !== 'auto' ||
+        (activeServer.id === 'ghuri-direct' && ghuriUseRemux) ||
+        (activeServer.id === 'fsplus-direct' && useChromeMkvFix));
 
     setDirectQuality(nextQuality);
     if (willUseLiveRemux) {
@@ -1412,6 +1467,12 @@ const VideoPlayer: React.FC<VideoPlayerProps> = ({
     setShowSettingsMenu(false);
     setShowQualityMenu(false);
   }, [resolvedVideoUrl, activeServerId]);
+
+  useEffect(() => {
+    setDirectQuality('auto');
+    setRemuxSeekOffset(0);
+    pendingNativeSeekRef.current = null;
+  }, [activeServerId]);
 
   const togglePlayPause = () => {
     const vid = videoRef.current;
@@ -2689,13 +2750,32 @@ const VideoPlayer: React.FC<VideoPlayerProps> = ({
               }}
               onError={() => {
                 setIsLoading(false);
+                if (directQuality !== 'auto' && (activeServer.id === 'ghuri-direct' || activeServer.id === 'fsplus-direct')) {
+                  const resumeAt = Math.floor(displayCurrentTime);
+                  const willStillRemux =
+                    canServerTranscode &&
+                    ((activeServer.id === 'ghuri-direct' && ghuriUseRemux) ||
+                      (activeServer.id === 'fsplus-direct' && useChromeMkvFix));
+                  setDirectQuality('auto');
+                  if (willStillRemux) {
+                    setRemuxSeekOffset(resumeAt);
+                    pendingNativeSeekRef.current = null;
+                  } else {
+                    setRemuxSeekOffset(0);
+                    pendingNativeSeekRef.current = resumeAt > 2 ? resumeAt : null;
+                  }
+                  setIsLoading(true);
+                  setFailoverNotice('Selected quality unavailable — restored Original HD stream');
+                  setTimeout(() => setFailoverNotice(null), 4000);
+                  return;
+                }
                 if (activeServer.id === 'ghuri-direct') {
-                  if (activeServer.canTranscodeMkv && !ghuriUseRemux) {
+                  if (canServerTranscode && !ghuriUseRemux) {
                     setGhuriUseRemux(true);
                     setIsLoading(true);
                     setFailoverNotice('Optimizing Ghuri stream for Chrome playback...');
                     setTimeout(() => setFailoverNotice(null), 4000);
-                  } else if (activeServer.canTranscodeMkv && ghuriUseRemux && !ghuriForceVideoTranscode) {
+                  } else if (canServerTranscode && ghuriUseRemux && !ghuriForceVideoTranscode) {
                     setGhuriForceVideoTranscode(true);
                     setIsLoading(true);
                     setFailoverNotice('HEVC/x265 detected — enabling full Chrome video + audio fix...');
@@ -2713,12 +2793,12 @@ const VideoPlayer: React.FC<VideoPlayerProps> = ({
                   return;
                 }
                 if (activeServer.id === 'fsplus-direct' && activeServer.isMkv) {
-                  if (activeServer.canTranscodeMkv && !useChromeMkvFix) {
+                  if (canServerTranscode && !useChromeMkvFix) {
                     setUseChromeMkvFix(true);
                     setShowMkvBanner(true);
                     setFailoverNotice('MKV incompatible with Chrome — enabling Chrome Audio/Container Fix...');
                     setTimeout(() => setFailoverNotice(null), 4500);
-                  } else if (activeServer.canTranscodeMkv && useChromeMkvFix && !forceVideoTranscode) {
+                  } else if (canServerTranscode && useChromeMkvFix && !forceVideoTranscode) {
                     setForceVideoTranscode(true);
                     setShowMkvBanner(true);
                     setFailoverNotice('HEVC/x265 MKV detected — enabling full Chrome video + audio fix...');
@@ -3233,7 +3313,7 @@ const VideoPlayer: React.FC<VideoPlayerProps> = ({
                           <div className="px-2.5 py-1.5 text-[11px] font-semibold text-white/60 border-b border-white/10">
                             Video Quality
                           </div>
-                          {DIRECT_QUALITY_OPTIONS.map((opt) => (
+                          {availableDirectQualities.map((opt) => (
                             <button
                               key={opt.id}
                               type="button"
@@ -3260,7 +3340,7 @@ const VideoPlayer: React.FC<VideoPlayerProps> = ({
                   )}
 
                   {/* Direct Download / Save Episode Quality Picker (Ghuri & Plus Direct HD) */}
-                  {canScaleDirectQuality && (
+                  {canShowDirectDownload && (
                     <div className="relative" onClick={(e) => e.stopPropagation()}>
                       <button
                         type="button"
@@ -3290,7 +3370,7 @@ const VideoPlayer: React.FC<VideoPlayerProps> = ({
                             <span>{isSeries ? `Save S${season} · E${episode}` : 'Direct Download'}</span>
                             <span className="text-[10px] text-white/45 font-normal">MP4 / Original</span>
                           </div>
-                          {DIRECT_QUALITY_OPTIONS.map((opt) => {
+                          {(canScaleDirectQuality ? availableDirectQualities : [DIRECT_QUALITY_OPTIONS[0]]).map((opt) => {
                             const href = getDirectDownloadHref(opt.id);
                             if (!href) return null;
                             return (
@@ -3451,7 +3531,7 @@ const VideoPlayer: React.FC<VideoPlayerProps> = ({
                 </span>
               </div>
               <div className="grid grid-cols-5 gap-1">
-                {DIRECT_QUALITY_OPTIONS.map((opt) => (
+                {availableDirectQualities.map((opt) => (
                   <button
                     key={opt.id}
                     type="button"

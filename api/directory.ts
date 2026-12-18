@@ -884,6 +884,37 @@ export default async function handler(req: any, res: any) {
       );
     }
 
+    if (action === 'stream') {
+      const rawPath = getQueryParam(req, 'path');
+      const normalized = sanitizeDirectoryPath(rawPath);
+      const extMatch = normalized ? normalized.match(/\.([a-zA-Z0-9]{2,5})$/) : null;
+      const ext = extMatch ? extMatch[1].toLowerCase() : '';
+      if (!normalized || !VIDEO_EXTENSIONS.has(ext)) {
+        return sendText(res, 400, 'Invalid or restricted video path.', 'text/plain; charset=utf-8');
+      }
+
+      const targetUrl = new URL(normalized, FS_PLUS_ORIGIN);
+      if (targetUrl.origin !== FS_PLUS_ORIGIN) {
+        return sendText(res, 400, 'Disallowed stream origin.', 'text/plain; charset=utf-8');
+      }
+
+      const quality = getQueryParam(req, 'quality').trim().toLowerCase();
+      const transcodeVideo = getQueryParam(req, 'transcodeVideo') === 'true';
+      if ((quality && quality !== 'auto') || transcodeVideo) {
+        return sendText(
+          res,
+          501,
+          'Live quality scaling requires FFmpeg and is unavailable on serverless hosting.',
+          'text/plain; charset=utf-8'
+        );
+      }
+
+      res.setHeader('Location', targetUrl.toString());
+      res.setHeader('Cache-Control', 'no-store');
+      res.statusCode = 302;
+      return res.end();
+    }
+
     return sendJson(res, 404, { success: false, error: 'Unknown directory action.' });
   } catch {
     return sendJson(res, 502, {

@@ -2741,7 +2741,44 @@ Recommend exactly ONE great movie they would love. Provide response in format:
   })();
 
   let activeMkvRemuxCount = 0;
-  const MAX_CONCURRENT_REMUX = 3;
+  const MAX_CONCURRENT_REMUX = 6;
+  const activeRemuxJobs = new Map<string, { streamKey: string; isDownload: boolean; kill: () => void; startedAt: number }>();
+
+  const preemptStreamRemuxJobs = (streamKey: string) => {
+    for (const [jobId, job] of activeRemuxJobs.entries()) {
+      if (!job.isDownload && job.streamKey === streamKey) {
+        activeRemuxJobs.delete(jobId);
+        try { job.kill(); } catch {}
+      }
+    }
+  };
+
+  const ensureRemuxCapacity = (isDownload: boolean): boolean => {
+    const now = Date.now();
+    for (const [jobId, job] of activeRemuxJobs.entries()) {
+      if (now - job.startedAt > 2 * 60 * 60 * 1000) {
+        activeRemuxJobs.delete(jobId);
+        try { job.kill(); } catch {}
+      }
+    }
+    if (activeMkvRemuxCount < MAX_CONCURRENT_REMUX) return true;
+    if (!isDownload) {
+      let oldestId: string | null = null;
+      let oldestAt = Infinity;
+      for (const [jobId, job] of activeRemuxJobs.entries()) {
+        if (!job.isDownload && job.startedAt < oldestAt) {
+          oldestAt = job.startedAt;
+          oldestId = jobId;
+        }
+      }
+      if (oldestId) {
+        const victim = activeRemuxJobs.get(oldestId);
+        activeRemuxJobs.delete(oldestId);
+        try { victim?.kill(); } catch {}
+      }
+    }
+    return activeMkvRemuxCount < MAX_CONCURRENT_REMUX;
+  };
 
   function normalizeTitleForMatch(str: string): string {
     return String(str || "")
@@ -3226,7 +3263,12 @@ Recommend exactly ONE great movie they would love. Provide response in format:
       return res.status(501).json({ success: false, error: "Live MKV audio transcoding is unavailable on this host." });
     }
 
-    if (activeMkvRemuxCount >= MAX_CONCURRENT_REMUX) {
+    const streamKey = `dir:${normalized}`;
+    if (!wantDownload) {
+      preemptStreamRemuxJobs(streamKey);
+    }
+
+    if (!ensureRemuxCapacity(wantDownload)) {
       return res.status(503).send("Server transcode capacity reached. Please retry or use Original Download / VLC.");
     }
 
@@ -3240,8 +3282,9 @@ Recommend exactly ONE great movie they would love. Provide response in format:
     const args: string[] = [
       "-hide_banner",
       "-loglevel", "error",
+      "-user_agent", "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0.0.0 Safari/537.36",
+      "-headers", `Referer: ${FS_PLUS_ORIGIN}/\r\n`,
       "-reconnect", "1",
-      "-reconnect_streamed", "1",
       "-reconnect_delay_max", "5",
     ];
     if (startSec > 0 && !wantDownload) {
@@ -3256,37 +3299,52 @@ Recommend exactly ONE great movie they would love. Provide response in format:
             "-vf", `scale=-2:'min(ih,${qualityPreset.height})'`,
             "-c:v", "libx264",
             "-preset", "ultrafast",
+            "-tune", "zerolatency",
+            "-g", "48",
+            "-keyint_min", "24",
+            "-sc_threshold", "0",
             "-crf", qualityPreset.crf,
             "-maxrate", qualityPreset.maxrate,
             "-bufsize", qualityPreset.bufsize,
             "-pix_fmt", "yuv420p",
           ]
         : forceVideoTranscode
-          ? ["-c:v", "libx264", "-preset", "ultrafast", "-crf", "23", "-pix_fmt", "yuv420p"]
+          ? ["-c:v", "libx264", "-preset", "ultrafast", "-tune", "zerolatency", "-g", "48", "-keyint_min", "24", "-sc_threshold", "0", "-crf", "23", "-pix_fmt", "yuv420p"]
           : ["-c:v", "copy"]),
       "-c:a", "aac",
       "-ac", "2",
       "-b:a", qualityPreset ? qualityPreset.audioBitrate : "192k",
       "-f", "mp4",
       "-movflags", "frag_keyframe+empty_moov+default_base_moof",
+      "-frag_duration", "1000000",
       "pipe:1"
     );
 
     activeMkvRemuxCount++;
     const ff = spawn("ffmpeg", args, { shell: false, stdio: ["ignore", "pipe", "pipe"] });
+    const jobId = `dir-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`;
     let finished = false;
     const cleanup = () => {
       if (finished) return;
       finished = true;
+      activeRemuxJobs.delete(jobId);
       activeMkvRemuxCount = Math.max(0, activeMkvRemuxCount - 1);
+      try {
+        ff.stdout.unpipe(res);
+      } catch {}
       try {
         if (!ff.killed) ff.kill("SIGKILL");
       } catch {}
+      if (!res.writableEnded) {
+        try { res.end(); } catch {}
+      }
     };
+    activeRemuxJobs.set(jobId, { streamKey, isDownload: wantDownload, kill: cleanup, startedAt: Date.now() });
 
     res.setHeader("Content-Type", "video/mp4");
+    res.setHeader("Accept-Ranges", "none");
     res.setHeader("X-Content-Type-Options", "nosniff");
-    res.setHeader("Cache-Control", "no-store");
+    res.setHeader("Cache-Control", "no-store, no-transform");
     if (wantDownload) {
       const safeFileName = buildSafeDownloadFilename(req.query.filename, normalized, "mp4", qualityPreset ? rawQuality : null);
       res.setHeader("Content-Disposition", `attachment; filename="${safeFileName}"`);
@@ -3300,18 +3358,18 @@ Recommend exactly ONE great movie they would love. Provide response in format:
     });
 
     ff.on("error", () => {
-      cleanup();
       if (!res.headersSent) res.status(502).send("Stream remux failed.");
-      else res.end();
+      cleanup();
     });
 
     ff.on("close", () => {
       cleanup();
-      if (!res.writableEnded) res.end();
     });
 
+    req.on("aborted", cleanup);
     req.on("close", cleanup);
     res.on("close", cleanup);
+    res.socket?.on("close", cleanup);
   };
 
   // Unified query-action endpoint (matches Vercel /api/directory.ts directly)
@@ -4140,7 +4198,12 @@ Recommend exactly ONE great movie they would love. Provide response in format:
       if (!HAS_FFMPEG) {
         return res.status(501).send("Live transcode is unavailable on this host.");
       }
-      if (activeMkvRemuxCount >= MAX_CONCURRENT_REMUX) {
+      const streamKey = `ghuri:${normalized}`;
+      if (!wantDownload) {
+        preemptStreamRemuxJobs(streamKey);
+      }
+
+      if (!ensureRemuxCapacity(wantDownload)) {
         return res.status(503).send("Server transcode capacity reached. Try Original Download or switch server.");
       }
 
@@ -4156,8 +4219,9 @@ Recommend exactly ONE great movie they would love. Provide response in format:
       const args: string[] = [
         "-hide_banner",
         "-loglevel", "error",
+        "-user_agent", GHURI_FETCH_HEADERS["User-Agent"],
+        "-headers", `Referer: ${GHURI_ORIGIN}/\r\n`,
         "-reconnect", "1",
-        "-reconnect_streamed", "1",
         "-reconnect_delay_max", "5",
       ];
       if (startSec > 0 && !wantDownload) {
@@ -4172,35 +4236,50 @@ Recommend exactly ONE great movie they would love. Provide response in format:
               "-vf", `scale=-2:'min(ih,${qualityPreset.height})'`,
               "-c:v", "libx264",
               "-preset", "ultrafast",
+              "-tune", "zerolatency",
+              "-g", "48",
+              "-keyint_min", "24",
+              "-sc_threshold", "0",
               "-crf", qualityPreset.crf,
               "-maxrate", qualityPreset.maxrate,
               "-bufsize", qualityPreset.bufsize,
               "-pix_fmt", "yuv420p",
             ]
           : forceVideoTranscode
-            ? ["-c:v", "libx264", "-preset", "ultrafast", "-crf", "23", "-pix_fmt", "yuv420p"]
+            ? ["-c:v", "libx264", "-preset", "ultrafast", "-tune", "zerolatency", "-g", "48", "-keyint_min", "24", "-sc_threshold", "0", "-crf", "23", "-pix_fmt", "yuv420p"]
             : ["-c:v", "copy"]),
         "-c:a", "aac",
         "-ac", "2",
         "-b:a", qualityPreset ? qualityPreset.audioBitrate : "192k",
         "-f", "mp4",
         "-movflags", "frag_keyframe+empty_moov+default_base_moof",
+        "-frag_duration", "1000000",
         "pipe:1"
       );
 
       activeMkvRemuxCount++;
       const ff = spawn("ffmpeg", args, { shell: false, stdio: ["ignore", "pipe", "pipe"] });
+      const jobId = `ghuri-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`;
       let finished = false;
       const cleanup = () => {
         if (finished) return;
         finished = true;
+        activeRemuxJobs.delete(jobId);
         activeMkvRemuxCount = Math.max(0, activeMkvRemuxCount - 1);
+        try {
+          ff.stdout.unpipe(res);
+        } catch {}
         try {
           if (!ff.killed) ff.kill("SIGKILL");
         } catch {}
+        if (!res.writableEnded) {
+          try { res.end(); } catch {}
+        }
       };
+      activeRemuxJobs.set(jobId, { streamKey, isDownload: wantDownload, kill: cleanup, startedAt: Date.now() });
 
       res.setHeader("Content-Type", "video/mp4");
+      res.setHeader("Accept-Ranges", "none");
       res.setHeader("X-Content-Type-Options", "nosniff");
       res.setHeader("Cache-Control", "no-store, no-transform");
       if (wantDownload) {
@@ -4216,18 +4295,18 @@ Recommend exactly ONE great movie they would love. Provide response in format:
       });
 
       ff.on("error", () => {
-        cleanup();
         if (!res.headersSent) res.status(502).send("Ghuri remux failed.");
-        else res.end();
+        cleanup();
       });
 
       ff.on("close", () => {
         cleanup();
-        if (!res.writableEnded) res.end();
       });
 
+      req.on("aborted", cleanup);
       req.on("close", cleanup);
       res.on("close", cleanup);
+      res.socket?.on("close", cleanup);
       return;
     }
 
