@@ -213,6 +213,9 @@ const VideoPlayer: React.FC<VideoPlayerProps> = ({
   const [useChromeMkvFix, setUseChromeMkvFix] = useState<boolean>(false);
   const [forceVideoTranscode, setForceVideoTranscode] = useState<boolean>(false);
   const [directQuality, setDirectQuality] = useState<DirectStreamQuality>('auto');
+  const [hlsLevels, setHlsLevels] = useState<{ index: number; label: string; height: number }[]>([]);
+  const [hlsCurrentLevel, setHlsCurrentLevel] = useState<number>(-1);
+  const hlsInstanceRef = useRef<Hls | null>(null);
   const [showQualityMenu, setShowQualityMenu] = useState<boolean>(false);
   const [showDownloadMenu, setShowDownloadMenu] = useState<boolean>(false);
   const [mkvIssueReason, setMkvIssueReason] = useState<'no-audio' | 'decode-error' | null>(null);
@@ -911,7 +914,7 @@ const VideoPlayer: React.FC<VideoPlayerProps> = ({
         (item) =>
           item.directUrl &&
           isVerifiedFsPlusUrl(item.directUrl) &&
-          item.extension === 'mp4' &&
+          ['mp4', 'm4v', 'webm', 'mkv'].includes(item.extension) &&
           ((item.quality || '').toLowerCase() === targetQ || item.name.toLowerCase().includes(targetQ))
       ) || null
     );
@@ -923,25 +926,36 @@ const VideoPlayer: React.FC<VideoPlayerProps> = ({
     return findPlusAlternateForQuality(directQuality);
   }, [activeServer.id, directQuality, directoryMatch]);
 
-  const availableDirectQualities = useMemo(() => {
+  const isQualitySelectableForDirect = (q: DirectStreamQuality): boolean => {
+    if (q === 'auto') return true;
+    if (canServerTranscode) return true;
+    if (activeServer.id === 'fsplus-direct') {
+      return Boolean(findPlusAlternateForQuality(q));
+    }
+    return false;
+  };
+
+  const isDirectQualityCapable = useMemo(() => {
     if (activeServer.id === 'ghuri-direct') {
-      if (!activeServer.ghuriVideoPath || !canServerTranscode) return [];
-      return DIRECT_QUALITY_OPTIONS;
+      return Boolean(activeServer.ghuriVideoPath);
     }
     if (activeServer.id === 'fsplus-direct') {
-      const dirHref = getPlusDirectoryHref(activeServer);
-      if (dirHref && canServerTranscode) {
-        return DIRECT_QUALITY_OPTIONS;
-      }
-      const nativeOptions = DIRECT_QUALITY_OPTIONS.filter(
-        (opt) => opt.id === 'auto' || Boolean(findPlusAlternateForQuality(opt.id))
-      );
-      return nativeOptions.length > 1 ? nativeOptions : [];
+      return Boolean(getPlusDirectoryHref(activeServer) || activeServer.rawDirectUrl || activeServer.url);
     }
-    return [];
-  }, [activeServer, canServerTranscode, directoryMatch]);
+    return false;
+  }, [activeServer]);
 
-  const canScaleDirectQuality = availableDirectQualities.length > 1;
+  const availableDirectQualities = useMemo(() => {
+    if (!isDirectQualityCapable) return [];
+    return DIRECT_QUALITY_OPTIONS;
+  }, [isDirectQualityCapable]);
+
+  const isHlsQualityCapable = activeServer.id === 'streamapi-hls' && hlsLevels.length > 0;
+  const canScaleDirectQuality = isDirectQualityCapable || isHlsQualityCapable;
+  const hasAnyDownloadScale =
+    canServerTranscode ||
+    (activeServer.id === 'fsplus-direct' &&
+      DIRECT_QUALITY_OPTIONS.some((opt) => opt.id !== 'auto' && Boolean(findPlusAlternateForQuality(opt.id))));
   const canShowDirectDownload = Boolean(
     (activeServer.id === 'ghuri-direct' && activeServer.ghuriVideoPath) ||
       (activeServer.id === 'fsplus-direct' &&
@@ -1042,6 +1056,10 @@ const VideoPlayer: React.FC<VideoPlayerProps> = ({
     const video = videoRef.current;
     const url = resolvedVideoUrl;
 
+    setHlsLevels([]);
+    setHlsCurrentLevel(-1);
+    hlsInstanceRef.current = null;
+
     if (!url) return;
 
     if (isHlsStreamUrl(url)) {
@@ -1069,10 +1087,20 @@ const VideoPlayer: React.FC<VideoPlayerProps> = ({
           progressive: true,
         });
 
+        hlsInstanceRef.current = hls;
         hls.loadSource(url);
         hls.attachMedia(video);
 
         hls.on(Hls.Events.MANIFEST_PARSED, () => {
+          const parsedLevels = (hls.levels || [])
+            .map((lvl, idx) => ({
+              index: idx,
+              height: lvl.height || 0,
+              label: lvl.height ? `${lvl.height}p` : `Track ${idx + 1}`,
+            }))
+            .sort((a, b) => b.height - a.height);
+          setHlsLevels(parsedLevels);
+          setHlsCurrentLevel(-1);
           setIsLoading(false);
           video.play().catch(() => {});
         });
@@ -1097,6 +1125,7 @@ const VideoPlayer: React.FC<VideoPlayerProps> = ({
         });
 
         return () => {
+          hlsInstanceRef.current = null;
           hls.destroy();
         };
       } else if (video.canPlayType('application/vnd.apple.mpegurl')) {
@@ -1397,6 +1426,19 @@ const VideoPlayer: React.FC<VideoPlayerProps> = ({
       canServerTranscode &&
       (useChromeMkvFix || directQuality !== 'auto'));
 
+  const handleSelectHlsLevel = (levelIndex: number) => {
+    const hls = hlsInstanceRef.current;
+    if (hls) {
+      hls.currentLevel = levelIndex;
+    }
+    setHlsCurrentLevel(levelIndex);
+    setShowQualityMenu(false);
+    setShowSettingsMenu(false);
+    const label = levelIndex === -1 ? 'Auto' : hlsLevels.find((l) => l.index === levelIndex)?.label || 'HD';
+    setFailoverNotice(`Quality: ${label}`);
+    setTimeout(() => setFailoverNotice(null), 2400);
+  };
+
   const handleSelectDirectQuality = (nextQuality: DirectStreamQuality) => {
     if (nextQuality === directQuality) {
       setShowQualityMenu(false);
@@ -1408,8 +1450,8 @@ const VideoPlayer: React.FC<VideoPlayerProps> = ({
     if (nextQuality !== 'auto' && !canServerTranscode && !nextMatchedAlternate) {
       setShowQualityMenu(false);
       setShowSettingsMenu(false);
-      setFailoverNotice('Quality scaling requires FFmpeg server — playing Original HD');
-      setTimeout(() => setFailoverNotice(null), 3200);
+      setFailoverNotice('Live 720p–360p scaling requires FFmpeg server (active in Preview) — playing Original HD');
+      setTimeout(() => setFailoverNotice(null), 3800);
       return;
     }
 
@@ -3283,7 +3325,7 @@ const VideoPlayer: React.FC<VideoPlayerProps> = ({
                     )}
                   </button>
 
-                  {/* Quick Video Quality Selector (for Ghuri Direct HD & Plus Direct HD) */}
+                  {/* Quick Video Quality Selector (Ghuri Direct HD, Plus Direct HD & Multi-Audio HLS) */}
                   {canScaleDirectQuality && (
                     <div className="relative">
                       <button
@@ -3294,46 +3336,105 @@ const VideoPlayer: React.FC<VideoPlayerProps> = ({
                           setShowQualityMenu((prev) => !prev);
                         }}
                         className={`h-8 px-2.5 rounded-lg border text-[11px] font-bold flex items-center gap-1 transition active:scale-95 whitespace-nowrap ${
-                          directQuality !== 'auto'
+                          (isHlsQualityCapable ? hlsCurrentLevel !== -1 : directQuality !== 'auto')
                             ? 'bg-[#e50914] border-[#e50914] text-white'
                             : 'bg-white/10 hover:bg-white/20 border-white/15 text-white/90'
                         }`}
-                        title="Change Video Quality (1080p / 720p / 480p / 360p)"
+                        title="Change Video Quality"
                         aria-label="Video Quality"
                       >
                         <SlidersHorizontal className="w-3.5 h-3.5" />
-                        <span>{directQuality === 'auto' ? 'HD' : directQuality}</span>
+                        <span>
+                          {isHlsQualityCapable
+                            ? hlsCurrentLevel === -1
+                              ? 'Auto'
+                              : hlsLevels.find((l) => l.index === hlsCurrentLevel)?.label || 'HD'
+                            : directQuality === 'auto'
+                              ? 'HD'
+                              : directQuality}
+                        </span>
                       </button>
 
                       {showQualityMenu && (
                         <div
                           onClick={(e) => e.stopPropagation()}
-                          className="absolute bottom-11 right-0 z-[80] w-48 bg-[#141414]/95 backdrop-blur-xl border border-white/15 rounded-xl shadow-2xl p-1.5 space-y-0.5 text-xs"
+                          className="absolute bottom-11 right-0 z-[80] w-56 bg-[#141414]/95 backdrop-blur-xl border border-white/15 rounded-xl shadow-2xl p-1.5 space-y-0.5 text-xs"
                         >
-                          <div className="px-2.5 py-1.5 text-[11px] font-semibold text-white/60 border-b border-white/10">
-                            Video Quality
+                          <div className="px-2.5 py-1.5 text-[11px] font-semibold text-white/60 border-b border-white/10 flex items-center justify-between">
+                            <span>Video Quality</span>
+                            {!isHlsQualityCapable && !canServerTranscode && (
+                              <span className="text-[10px] text-amber-300/80 font-normal">Source HD</span>
+                            )}
                           </div>
-                          {availableDirectQualities.map((opt) => (
-                            <button
-                              key={opt.id}
-                              type="button"
-                              onClick={() => handleSelectDirectQuality(opt.id)}
-                              className={`w-full px-2.5 py-2 rounded-lg flex items-center justify-between text-left transition ${
-                                directQuality === opt.id
-                                  ? 'bg-[#e50914] text-white font-bold'
-                                  : 'text-white/85 hover:bg-white/10 font-medium'
-                              }`}
-                            >
-                              <span>{opt.label}</span>
-                              <span
-                                className={`text-[10px] ${
-                                  directQuality === opt.id ? 'text-white/90' : 'text-white/50'
+                          {isHlsQualityCapable ? (
+                            <>
+                              <button
+                                type="button"
+                                onClick={() => handleSelectHlsLevel(-1)}
+                                className={`w-full px-2.5 py-2 rounded-lg flex items-center justify-between text-left transition ${
+                                  hlsCurrentLevel === -1
+                                    ? 'bg-[#e50914] text-white font-bold'
+                                    : 'text-white/85 hover:bg-white/10 font-medium'
                                 }`}
                               >
-                                {opt.hint}
-                              </span>
-                            </button>
-                          ))}
+                                <span>Auto</span>
+                                <span className="text-[10px] text-white/70">Adaptive</span>
+                              </button>
+                              {hlsLevels.map((lvl) => (
+                                <button
+                                  key={lvl.index}
+                                  type="button"
+                                  onClick={() => handleSelectHlsLevel(lvl.index)}
+                                  className={`w-full px-2.5 py-2 rounded-lg flex items-center justify-between text-left transition ${
+                                    hlsCurrentLevel === lvl.index
+                                      ? 'bg-[#e50914] text-white font-bold'
+                                      : 'text-white/85 hover:bg-white/10 font-medium'
+                                  }`}
+                                >
+                                  <span>{lvl.label}</span>
+                                  <span className="text-[10px] text-white/60">HLS</span>
+                                </button>
+                              ))}
+                            </>
+                          ) : (
+                            <>
+                              {availableDirectQualities.map((opt) => {
+                                const selectable = isQualitySelectableForDirect(opt.id);
+                                return (
+                                  <button
+                                    key={opt.id}
+                                    type="button"
+                                    onClick={() => handleSelectDirectQuality(opt.id)}
+                                    className={`w-full px-2.5 py-2 rounded-lg flex items-center justify-between text-left transition ${
+                                      directQuality === opt.id
+                                        ? 'bg-[#e50914] text-white font-bold'
+                                        : selectable
+                                          ? 'text-white/85 hover:bg-white/10 font-medium'
+                                          : 'text-white/40 hover:bg-white/5 font-medium'
+                                    }`}
+                                  >
+                                    <span>{opt.label}</span>
+                                    <span
+                                      className={`text-[10px] ${
+                                        directQuality === opt.id
+                                          ? 'text-white/90'
+                                          : selectable
+                                            ? 'text-white/50'
+                                            : 'text-amber-300/60'
+                                      }`}
+                                    >
+                                      {selectable ? opt.hint : 'FFmpeg Host'}
+                                    </span>
+                                  </button>
+                                );
+                              })}
+                              {!canServerTranscode && (
+                                <div className="px-2.5 py-1.5 mt-1 border-t border-white/10 text-[10px] leading-snug text-white/50">
+                                  Live 720p–360p scaling needs FFmpeg server (active in Preview).
+                                </div>
+                              )}
+                            </>
+                          )}
                         </div>
                       )}
                     </div>
@@ -3370,7 +3471,7 @@ const VideoPlayer: React.FC<VideoPlayerProps> = ({
                             <span>{isSeries ? `Save S${season} · E${episode}` : 'Direct Download'}</span>
                             <span className="text-[10px] text-white/45 font-normal">MP4 / Original</span>
                           </div>
-                          {(canScaleDirectQuality ? availableDirectQualities : [DIRECT_QUALITY_OPTIONS[0]]).map((opt) => {
+                          {(hasAnyDownloadScale ? availableDirectQualities : [DIRECT_QUALITY_OPTIONS[0]]).map((opt) => {
                             const href = getDirectDownloadHref(opt.id);
                             if (!href) return null;
                             return (
@@ -3518,7 +3619,7 @@ const VideoPlayer: React.FC<VideoPlayerProps> = ({
             </button>
           )}
 
-          {/* Video Quality (for Ghuri Direct HD & Plus Direct HD) */}
+          {/* Video Quality (Ghuri Direct HD, Plus Direct HD & Multi-Audio HLS) */}
           {canScaleDirectQuality && (
             <div className="px-3 py-2 space-y-1.5 border-t border-white/5">
               <div className="flex items-center justify-between text-white/70 font-medium">
@@ -3527,26 +3628,70 @@ const VideoPlayer: React.FC<VideoPlayerProps> = ({
                   <span>Video Quality</span>
                 </span>
                 <span className="text-[11px] text-white/50">
-                  {DIRECT_QUALITY_OPTIONS.find((o) => o.id === directQuality)?.label || 'Original'}
+                  {isHlsQualityCapable
+                    ? hlsCurrentLevel === -1
+                      ? 'Auto'
+                      : hlsLevels.find((l) => l.index === hlsCurrentLevel)?.label || 'HD'
+                    : DIRECT_QUALITY_OPTIONS.find((o) => o.id === directQuality)?.label || 'Original'}
                 </span>
               </div>
-              <div className="grid grid-cols-5 gap-1">
-                {availableDirectQualities.map((opt) => (
+              {isHlsQualityCapable ? (
+                <div className="flex flex-wrap gap-1">
                   <button
-                    key={opt.id}
                     type="button"
-                    onClick={() => handleSelectDirectQuality(opt.id)}
-                    className={`py-1.5 rounded-lg text-[11px] font-semibold tabular-nums transition ${
-                      directQuality === opt.id
-                        ? 'bg-[#e50914] text-white'
-                        : 'bg-white/5 hover:bg-white/15 text-white/80'
+                    onClick={() => handleSelectHlsLevel(-1)}
+                    className={`px-2.5 py-1.5 rounded-lg text-[11px] font-semibold transition ${
+                      hlsCurrentLevel === -1 ? 'bg-[#e50914] text-white' : 'bg-white/5 hover:bg-white/15 text-white/80'
                     }`}
-                    title={`${opt.label} (${opt.hint})`}
                   >
-                    {opt.shortLabel}
+                    Auto
                   </button>
-                ))}
-              </div>
+                  {hlsLevels.map((lvl) => (
+                    <button
+                      key={lvl.index}
+                      type="button"
+                      onClick={() => handleSelectHlsLevel(lvl.index)}
+                      className={`px-2.5 py-1.5 rounded-lg text-[11px] font-semibold tabular-nums transition ${
+                        hlsCurrentLevel === lvl.index
+                          ? 'bg-[#e50914] text-white'
+                          : 'bg-white/5 hover:bg-white/15 text-white/80'
+                      }`}
+                    >
+                      {lvl.label}
+                    </button>
+                  ))}
+                </div>
+              ) : (
+                <>
+                  <div className="grid grid-cols-5 gap-1">
+                    {availableDirectQualities.map((opt) => {
+                      const selectable = isQualitySelectableForDirect(opt.id);
+                      return (
+                        <button
+                          key={opt.id}
+                          type="button"
+                          onClick={() => handleSelectDirectQuality(opt.id)}
+                          className={`py-1.5 rounded-lg text-[11px] font-semibold tabular-nums transition ${
+                            directQuality === opt.id
+                              ? 'bg-[#e50914] text-white'
+                              : selectable
+                                ? 'bg-white/5 hover:bg-white/15 text-white/80'
+                                : 'bg-white/[0.03] text-white/35'
+                          }`}
+                          title={selectable ? `${opt.label} (${opt.hint})` : `${opt.label} (FFmpeg server only)`}
+                        >
+                          {opt.shortLabel}
+                        </button>
+                      );
+                    })}
+                  </div>
+                  {!canServerTranscode && (
+                    <p className="text-[10px] text-white/45 leading-snug">
+                      Live 720p–360p scaling requires FFmpeg server (active in Preview).
+                    </p>
+                  )}
+                </>
+              )}
             </div>
           )}
 
